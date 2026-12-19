@@ -52,7 +52,19 @@ Seu horário foi cancelado pelo estabelecimento: {{1}} na {{2}} em {{3}}. A devo
 
 ## `agenda_pagamento_atrasado`
 
-O prazo para pagar acabou e o horário na {{1}} foi liberado. Devolvemos {{2}} no seu Pix.
+Recebemos seu Pix depois do prazo e o horário na {{1}} já tinha sido liberado. Devolvemos {{2}} no seu Pix.
+
+## `agenda_pagamento_atrasado_pendente`
+
+Recebemos seu Pix depois do prazo e o horário na {{1}} já tinha sido liberado. A devolução de {{2}} será feita pelo estabelecimento.
+
+## `agenda_pagamento_apos_cancelar`
+
+Recebemos seu Pix, mas essa reserva na {{1}} já tinha sido cancelada. Devolvemos {{2}} no seu Pix.
+
+## `agenda_pagamento_apos_cancelar_pendente`
+
+Recebemos seu Pix, mas essa reserva na {{1}} já tinha sido cancelada. A devolução de {{2}} será feita pelo estabelecimento.
 
 ## `agenda_barbeiro_novo`
 
