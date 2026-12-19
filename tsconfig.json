@@ -12,7 +12,8 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
     "outDir": "dist",
-    "types": ["node"]
+    "types": ["node"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src", "test", "*.ts"]
+  "include": ["src", "test", "test-navegador", "*.ts"]
 }

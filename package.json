@@ -9,7 +9,8 @@
     "formatacao": "prettier --check .",
     "testes": "vitest run",
     "verificar": "npm run tipos && npm run lint && npm run formatacao && npm run testes",
-    "iniciar": "tsx src/servidor.ts"
+    "iniciar": "tsx src/servidor.ts",
+    "testes:navegador": "vitest run --config vitest.navegador.config.ts"
   },
   "repository": {
     "type": "git",
@@ -25,9 +26,10 @@
     "@types/luxon": "^3.7.6",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.10.3",
+    "puppeteer-core": "^26.3.0",
     "tsx": "^4.23.16",
-    "typescript": "^6.0.3",
     "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"
   },
@@ -39,6 +41,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "hono": "^5.0.3",
-    "luxon": "^3.7.2"
+    "luxon": "^3.7.2",
+    "typescript": "^6.0.3"
   }
 }

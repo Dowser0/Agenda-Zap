@@ -62,6 +62,7 @@ export function criarCenario(opcoes?: {
   agora?: string;
   agoraExato?: Date;
   fuso?: string;
+  nomeNegocio?: string;
   banco?: string;
   funcionamento?: Funcionamento;
 }): Cenario {
@@ -74,7 +75,7 @@ export function criarCenario(opcoes?: {
     relogio,
     carteiro,
     negocio: {
-      nome: "Barbearia do Zé",
+      nome: opcoes?.nomeNegocio ?? "Barbearia do Zé",
       telefone: "+5511933334444",
       urlBase: "https://agenda.exemplo.com",
       ...(opcoes?.fuso === undefined ? {} : { fuso: opcoes.fuso }),

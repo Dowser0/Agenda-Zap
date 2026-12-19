@@ -345,3 +345,93 @@ Escopo da versão 1 (escolhas feitas, podem mudar):
 - Quando: o dono tenta cancelar
 - Espero: mostra "Esse horário já passou" e não manda mensagem ao cliente
 - Tipo: erro
+
+---
+
+## Telas do cliente
+
+Visual: moderno e elegante, limpo, cantos arredondados, uma cor de destaque, pensado primeiro para o celular. Tudo servido pelo próprio servidor.
+
+## C45 — Abrir o link do negócio
+
+- Dado: o servidor rodando com a "Barbearia do Zé" e serviços cadastrados
+- Quando: o cliente abre http://localhost:3000/
+- Espero: vê o nome do negócio no topo e os serviços como cartões com nome e duração ("Corte · 30 min"); sem serviços, aparece "Nenhum serviço disponível no momento"
+- Tipo: normal
+
+## C46 — Escolher o dia
+
+- Dado: um serviço escolhido
+- Quando: a tela de dias aparece
+- Espero: uma faixa com os próximos 30 dias (dia da semana e número); dias sem nenhum horário (fechado, bloqueado ou lotado) aparecem apagados e não dá para clicar
+- Tipo: normal
+
+## C47 — Escolher o horário
+
+- Dado: um dia escolhido
+- Quando: os horários aparecem
+- Espero: botões em grade com os horários livres; o escolhido fica destacado; dá para trocar de dia ou de serviço sem recomeçar
+- Tipo: normal
+
+## C48 — Preencher os dados
+
+- Dado: serviço, dia e horário escolhidos
+- Quando: o cliente digita nome e WhatsApp
+- Espero: o WhatsApp vai ganhando a máscara "(11) 91234-5678" enquanto digita; o botão "Confirmar agendamento" só fica ativo com nome e número completos; um resumo (serviço, dia, hora) fica visível
+- Tipo: normal
+
+## C49 — Agendamento confirmado
+
+- Dado: dados preenchidos
+- Quando: clica em "Confirmar agendamento"
+- Espero: o botão mostra que está enviando e não aceita clique duplo; depois aparece uma tela de sucesso com o resumo, "Você vai receber a confirmação no WhatsApp" e o link para cancelar
+- Tipo: normal
+
+## C50 — Erro ao confirmar
+
+- Dado: dados preenchidos
+- Quando: o servidor recusa (horário ocupado, WhatsApp inválido, nome com link, limite de horários)
+- Espero: a mensagem do servidor aparece em destaque junto do formulário e o que foi digitado continua lá; se o horário foi ocupado, a lista de horários é atualizada e o cliente escolhe outro
+- Tipo: erro
+
+## C51 — Página de cancelamento com o mesmo visual
+
+- Dado: o link de cancelamento
+- Quando: o cliente abre
+- Espero: um cartão com negócio, serviço, data e hora e o botão "Confirmar cancelamento"; depois, a confirmação "Seu horário foi cancelado" com um link para marcar outro horário; link inválido, já cancelado e menos de 2h mostram a mensagem certa no mesmo visual
+- Tipo: normal
+
+## C52 — Celular primeiro
+
+- Dado: tela de 360 px de largura
+- Quando: o cliente usa qualquer passo
+- Espero: nada corta nem rola para o lado; botões com pelo menos 44 px de altura; no computador, o conteúdo fica centralizado com largura confortável
+- Tipo: extremo
+
+## C53 — Acessível
+
+- Dado: alguém usando só o teclado ou leitor de tela
+- Quando: percorre os passos
+- Espero: dá para fazer tudo com Tab e Enter; campos têm rótulo; erros são anunciados; o contraste do texto segue o nível AA
+- Tipo: extremo
+
+## C54 — Sem conexão
+
+- Dado: o servidor fora do ar ou sem internet
+- Quando: a página tenta buscar serviços, dias ou horários, ou confirmar
+- Espero: aparece "Não foi possível conectar. Tente de novo." com um botão "Tentar de novo", sem perder o que foi escolhido
+- Tipo: erro
+
+## C55 — Nada de código injetado
+
+- Dado: um serviço ou nome de negócio com caracteres como "<b>" ou "<script>"
+- Quando: aparece na tela
+- Espero: aparece como texto, nunca vira código na página
+- Tipo: erro
+
+## C56 — Voltar
+
+- Dado: qualquer passo depois do primeiro
+- Quando: o cliente toca em "Voltar"
+- Espero: volta um passo mantendo o que já tinha escolhido
+- Tipo: normal
