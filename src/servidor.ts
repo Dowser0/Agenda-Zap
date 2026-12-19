@@ -30,8 +30,13 @@ const agenda = new Agenda({
   },
 });
 
+const senhaDono = obrigatoria("SENHA_DONO");
+if (senhaDono.length < 12) {
+  throw new Error("SENHA_DONO precisa ter pelo menos 12 caracteres");
+}
+
 const app = criarApp(agenda, {
-  senhaDono: obrigatoria("SENHA_DONO"),
+  senhaDono,
   segredoSessao: obrigatoria("SEGREDO_SESSAO"),
 });
 

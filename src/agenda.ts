@@ -69,6 +69,15 @@ interface Agendamento {
   status: "ativo" | "cancelado";
 }
 
+export interface HorarioDoLink {
+  negocio: string;
+  servico: string;
+  /** dd/mm/aaaa */
+  data: string;
+  hora: string;
+  cancelado: boolean;
+}
+
 interface Regras {
   fuso: string;
   diasMaximos: number;
@@ -284,48 +293,50 @@ export class Agenda {
       return falha("Serviço não encontrado");
     }
     const agora = this.agora();
-    const futuros = this.banco
-      .prepare(
-        `SELECT COUNT(*) AS n FROM agendamentos
-         WHERE whatsapp = ? AND status = 'ativo' AND inicio > ?`,
-      )
-      .get(whatsapp.valor, agora);
-    if (
-      futuros !== undefined &&
-      numero(futuros, "n") >= this.regras.maxPorNumero
-    ) {
-      return falha(
-        `Você já tem ${String(this.regras.maxPorNumero)} horários marcados. Cancele um para marcar outro`,
+    // Checagem e gravação dentro da mesma transação exclusiva do banco: dois
+    // pedidos ao mesmo tempo (mesmo de processos diferentes) não pegam o mesmo
+    // horário.
+    const gravado = this.emTransacao((): Resultado<Agendamento> => {
+      const futuros = this.banco
+        .prepare(
+          `SELECT COUNT(*) AS n FROM agendamentos
+           WHERE whatsapp = ? AND status = 'ativo' AND inicio > ?`,
+        )
+        .get(whatsapp.valor, agora);
+      if (
+        futuros !== undefined &&
+        numero(futuros, "n") >= this.regras.maxPorNumero
+      ) {
+        return falha(
+          `Você já tem ${String(this.regras.maxPorNumero)} horários marcados. Cancele um para marcar outro`,
+        );
+      }
+      const dia = this.diaAberto(pedido.data);
+      if (dia.situacao !== "ok") {
+        return falha(ERRO_INDISPONIVEL);
+      }
+      if (
+        !this.gradeDoDia(servico, pedido.data, dia, true).includes(pedido.hora)
+      ) {
+        const existiria = this.gradeDoDia(servico, pedido.data, dia, false);
+        return falha(
+          existiria.includes(pedido.hora) ? ERRO_OCUPADO : ERRO_INDISPONIVEL,
+        );
+      }
+      const inicio = instante(
+        pedido.data,
+        paraMinutos(pedido.hora),
+        this.regras.fuso,
       );
-    }
-
-    // Daqui até o INSERT não há nenhum `await`: a checagem e a gravação
-    // acontecem de uma vez, então dois pedidos juntos não pegam o mesmo horário.
-    const dia = this.diaAberto(pedido.data);
-    if (dia.situacao !== "ok") {
-      return falha(ERRO_INDISPONIVEL);
-    }
-    if (
-      !this.gradeDoDia(servico, pedido.data, dia, true).includes(pedido.hora)
-    ) {
-      const existiria = this.gradeDoDia(servico, pedido.data, dia, false);
-      return falha(
-        existiria.includes(pedido.hora) ? ERRO_OCUPADO : ERRO_INDISPONIVEL,
-      );
-    }
-
-    const { fuso } = this.regras;
-    const inicio = instante(pedido.data, paraMinutos(pedido.hora), fuso);
-    const agendamento: Agendamento = {
-      id: randomUUID(),
-      servico: servico.nome,
-      inicio,
-      nome: nome.valor,
-      whatsapp: whatsapp.valor,
-      codigo: randomBytes(32).toString("base64url"),
-      status: "ativo",
-    };
-    this.emTransacao(() => {
+      const agendamento: Agendamento = {
+        id: randomUUID(),
+        servico: servico.nome,
+        inicio,
+        nome: nome.valor,
+        whatsapp: whatsapp.valor,
+        codigo: randomBytes(32).toString("base64url"),
+        status: "ativo",
+      };
       this.banco
         .prepare(
           `INSERT INTO agendamentos
@@ -343,20 +354,38 @@ export class Agenda {
         );
       this.enfileirar(agendamento, "confirmacao", agora);
       for (const lembrete of LEMBRETES) {
+        // Com ">" (e não ">="), quem agenda exatamente 24h antes não recebe
+        // o lembrete no mesmo instante da confirmação.
         const quando = inicio - lembrete.antes;
         if (quando > agora) {
           this.enfileirar(agendamento, lembrete.tipo, quando);
         }
       }
+      return sucesso(agendamento);
     });
-    await this.processarMensagens();
+    if (!gravado.ok) {
+      return falha(gravado.erro);
+    }
+    await this.enviarSemFalhar();
     return sucesso({
-      id: agendamento.id,
+      id: gravado.valor.id,
       servico: servico.nome,
       data: pedido.data,
       hora: pedido.hora,
-      linkCancelar: this.linkCancelar(agendamento.codigo),
+      linkCancelar: this.linkCancelar(gravado.valor.codigo),
     });
+  }
+
+  /**
+   * Envia o que estiver na hora, sem deixar um erro no envio desfazer o que já
+   * foi gravado. O que não sair agora é tentado de novo depois.
+   */
+  private async enviarSemFalhar(): Promise<void> {
+    try {
+      await this.processarMensagens();
+    } catch (erro) {
+      console.error("Erro ao processar mensagens", erro);
+    }
   }
 
   // ---------- Mensagens ----------
@@ -375,25 +404,42 @@ export class Agenda {
     const agora = this.agora();
     const pendentes = this.banco
       .prepare(
-        `SELECT m.id, m.tipo, m.para, m.texto, m.tentativas, a.inicio, a.status
-         FROM mensagens m JOIN agendamentos a ON a.id = m.agendamento_id
-         WHERE m.status = 'pendente' AND m.proxima <= ?
-         ORDER BY m.enviar_em, m.id`,
+        `SELECT id FROM mensagens
+         WHERE status = 'pendente' AND proxima <= ?
+         ORDER BY enviar_em, id`,
       )
       .all(agora);
-    for (const msg of pendentes) {
-      const id = numero(msg, "id");
+    const ids = pendentes.map((m) => numero(m, "id"));
+    for (const id of ids) {
+      // Relê e reserva a mensagem logo antes de enviar: se o agendamento foi
+      // cancelado enquanto outra mensagem saía, o lembrete não vai.
+      const msg = this.banco
+        .prepare(
+          `SELECT m.tipo, m.para, m.texto, m.tentativas, a.inicio, a.status
+           FROM mensagens m JOIN agendamentos a ON a.id = m.agendamento_id
+           WHERE m.id = ? AND m.status = 'pendente'`,
+        )
+        .get(id);
+      if (msg === undefined) {
+        continue;
+      }
       const tipo = texto(msg, "tipo");
-      const ehLembrete = tipo.startsWith("lembrete");
+      const faltam = numero(msg, "inicio") - agora;
       const lembreteInutil =
-        ehLembrete &&
-        (texto(msg, "status") !== "ativo" || numero(msg, "inicio") <= agora);
+        tipo.startsWith("lembrete") &&
+        (texto(msg, "status") !== "ativo" ||
+          faltam <= 0 ||
+          // Lembrete de 24h atrasado que já cairia junto com o de 2h.
+          (tipo === "lembrete-24h" && faltam <= 2 * HORA));
       if (lembreteInutil) {
         this.banco
           .prepare("UPDATE mensagens SET status = 'descartada' WHERE id = ?")
           .run(id);
         continue;
       }
+      this.banco
+        .prepare("UPDATE mensagens SET status = 'enviando' WHERE id = ?")
+        .run(id);
       const tentativas = numero(msg, "tentativas") + 1;
       try {
         await this.carteiro.enviar(texto(msg, "para"), texto(msg, "texto"));
@@ -472,6 +518,28 @@ export class Agenda {
 
   // ---------- Cancelar ----------
 
+  /** Dados do horário para a página de cancelamento (sem cancelar nada). */
+  consultarPeloLink(codigo: string): Resultado<HorarioDoLink> {
+    if (!CODIGO_VALIDO.test(codigo)) {
+      return falha("Link inválido");
+    }
+    const linha = this.banco
+      .prepare(`${SELECT_AGENDAMENTO} WHERE a.codigo = ?`)
+      .get(codigo);
+    if (linha === undefined) {
+      return falha("Link inválido");
+    }
+    const a = paraAgendamento(linha);
+    const { dataBr, hora } = local(a.inicio, this.regras.fuso);
+    return sucesso({
+      negocio: this.negocio.nome,
+      servico: a.servico,
+      data: dataBr,
+      hora,
+      cancelado: a.status === "cancelado",
+    });
+  }
+
   async cancelarPeloLink(codigo: string): Promise<Resultado<string>> {
     if (!CODIGO_VALIDO.test(codigo)) {
       return falha("Link inválido");
@@ -493,7 +561,7 @@ export class Agenda {
       );
     }
     this.cancelar(a, "cancelado-cliente");
-    await this.processarMensagens();
+    await this.enviarSemFalhar();
     return sucesso("Seu horário foi cancelado");
   }
 
@@ -508,8 +576,11 @@ export class Agenda {
     if (a.status === "cancelado") {
       return falha(ERRO_JA_CANCELADO);
     }
+    if (a.inicio <= this.agora()) {
+      return falha("Esse horário já passou");
+    }
     this.cancelar(a, "cancelado-dono");
-    await this.processarMensagens();
+    await this.enviarSemFalhar();
     return sucesso(null);
   }
 
@@ -577,11 +648,12 @@ export class Agenda {
     return linha === undefined ? null : paraServico(linha);
   }
 
-  private emTransacao(acao: () => void): void {
-    this.banco.exec("BEGIN");
+  private emTransacao<T>(acao: () => T): T {
+    this.banco.exec("BEGIN IMMEDIATE");
     try {
-      acao();
+      const resultado = acao();
       this.banco.exec("COMMIT");
+      return resultado;
     } catch (erro) {
       this.banco.exec("ROLLBACK");
       throw erro;

@@ -42,10 +42,16 @@ export function abrirBanco(caminho: string): DatabaseSync {
       proxima INTEGER NOT NULL,
       tentativas INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL
-        CHECK (status IN ('pendente', 'enviada', 'falhou', 'descartada'))
+        CHECK (status IN ('pendente', 'enviando', 'enviada', 'falhou', 'descartada'))
     );
     CREATE INDEX IF NOT EXISTS mensagens_pendentes ON mensagens (status, proxima);
   `);
+  // Uma mensagem que estava "enviando" quando o programa parou pode ou não ter
+  // saído. Para nunca mandar duas vezes, ela vai para "falhou" e aparece no
+  // painel do dono.
+  banco.exec(
+    "UPDATE mensagens SET status = 'falhou' WHERE status = 'enviando'",
+  );
   return banco;
 }
 

@@ -54,7 +54,11 @@ export function instante(data: string, minutos: number, fuso: string): number {
   if (dia === null) {
     throw new Error(`Data inválida: ${data}`);
   }
-  return dia.plus({ minutes: minutos }).toMillis();
+  // Define a hora "de parede" (e não soma minutos ao início do dia), para dar
+  // certo também nos dias de mudança de horário de verão.
+  return dia
+    .set({ hour: Math.floor(minutos / 60), minute: minutos % 60 })
+    .toMillis();
 }
 
 /** Data e hora locais do negócio para um instante. */

@@ -21,6 +21,8 @@ Com elas, saem pela WhatsApp Cloud API. Para lembretes em produção, a Meta exi
 
 ## API
 
+Página do link de cancelamento: `GET /cancelar/:codigo` (mostra os dados e o botão) e `POST /cancelar/:codigo` (cancela).
+
 Pública: `GET /api/publico/servicos`, `GET /api/publico/horarios?servico=&data=`, `POST /api/publico/agendamentos`, `POST /api/publico/cancelar/:codigo`.
 
 Painel (exige `POST /login`): `GET /api/painel/agenda?data=`, `GET /api/painel/falhas`, `POST /api/painel/servicos`, `PUT /api/painel/funcionamento`, `POST /api/painel/bloqueios`, `POST /api/painel/agendamentos/:id/cancelar`.

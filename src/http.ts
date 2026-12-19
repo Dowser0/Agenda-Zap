@@ -1,8 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { Hono, type Context } from "hono";
 import { getSignedCookie, setSignedCookie } from "hono/cookie";
 import { defineMiddleware } from "hono/handler";
 import type { Agenda } from "./agenda.js";
+import { LimiteDeTaxa } from "./limite.js";
 import type { DiaSemana, Funcionamento, PedidoAgendamento } from "./tipos.js";
 
 export interface ConfigHttp {
@@ -17,6 +19,30 @@ const ERROS_DE_CONFLITO = new Set([
   "Esse horário acabou de ser ocupado, escolha outro",
   "Esse horário não está mais disponível",
 ]);
+
+const MINUTO = 60_000;
+
+/** Endereço de quem fez o pedido. Fora do servidor real (testes), "local". */
+function enderecoDe(c: Context): string {
+  try {
+    return getConnInfo(c).remote.address ?? "local";
+  } catch {
+    return "local";
+  }
+}
+
+function escapar(texto: string): string {
+  return texto
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function pagina(titulo: string, corpo: string): string {
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapar(titulo)}</title></head><body>${corpo}</body></html>`;
+}
 
 function resumo(texto: string): Buffer {
   return createHash("sha256").update(texto).digest();
@@ -96,6 +122,8 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
     throw new Error("segredoSessao precisa ter pelo menos 32 caracteres");
   }
   const app = new Hono();
+  const loginsErrados = new LimiteDeTaxa(5, 15 * MINUTO);
+  const agendamentosPorEndereco = new LimiteDeTaxa(10, 60 * MINUTO);
 
   async function logado(c: Context): Promise<boolean> {
     const valor = await getSignedCookie(c, config.segredoSessao, COOKIE);
@@ -130,8 +158,16 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
     if (pedido === null) {
       return c.json({ erro: "Pedido inválido" }, 400);
     }
+    const endereco = enderecoDe(c);
+    if (agendamentosPorEndereco.estourou(endereco)) {
+      return c.json(
+        { erro: "Muitos agendamentos seguidos. Tente mais tarde" },
+        429,
+      );
+    }
     const r = await agenda.agendar(pedido);
     if (r.ok) {
+      agendamentosPorEndereco.registrar(endereco);
       return c.json(r.valor, 201);
     }
     return c.json({ erro: r.erro }, ERROS_DE_CONFLITO.has(r.erro) ? 409 : 400);
@@ -145,18 +181,64 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
     return c.json({ erro: r.erro }, r.erro === "Link inválido" ? 404 : 409);
   });
 
+  // ---------- Página do link de cancelamento ----------
+  // Abrir o link só mostra a página. Quem cancela é o botão (POST), porque a
+  // pré-visualização do WhatsApp também abre os links.
+
+  app.get("/cancelar/:codigo", (c) => {
+    const r = agenda.consultarPeloLink(c.req.param("codigo"));
+    if (!r.ok) {
+      return c.html(pagina("Link inválido", "<h1>Link inválido</h1>"), 404);
+    }
+    const h = r.valor;
+    const dados = `<p>${escapar(h.servico)} na ${escapar(h.negocio)}, ${escapar(h.data)} às ${escapar(h.hora)}.</p>`;
+    if (h.cancelado) {
+      return c.html(
+        pagina("Cancelado", `<h1>Este horário já foi cancelado</h1>${dados}`),
+      );
+    }
+    return c.html(
+      pagina(
+        "Cancelar horário",
+        `<h1>Cancelar horário</h1>${dados}<form method="post"><button type="submit">Confirmar cancelamento</button></form>`,
+      ),
+    );
+  });
+
+  app.post("/cancelar/:codigo", async (c) => {
+    const r = await agenda.cancelarPeloLink(c.req.param("codigo"));
+    if (r.ok) {
+      return c.html(pagina("Cancelado", `<h1>${escapar(r.valor)}</h1>`));
+    }
+    return c.html(
+      pagina("Não foi possível cancelar", `<h1>${escapar(r.erro)}</h1>`),
+      r.erro === "Link inválido" ? 404 : 409,
+    );
+  });
+
   // ---------- Login ----------
 
   app.get("/login", (c) =>
     c.html(
-      `<!doctype html><meta charset="utf-8"><title>Entrar</title><h1>Painel do estabelecimento</h1><p>Entre com a senha do painel.</p>`,
+      pagina(
+        "Entrar",
+        "<h1>Painel do estabelecimento</h1><p>Entre com a senha do painel.</p>",
+      ),
     ),
   );
 
   app.post("/login", async (c) => {
+    const endereco = enderecoDe(c);
+    if (loginsErrados.estourou(endereco)) {
+      return c.json(
+        { erro: "Muitas tentativas. Tente de novo em 15 minutos" },
+        429,
+      );
+    }
     const corpo = await lerJson(c);
     const senha = eObjeto(corpo) ? corpo.senha : undefined;
     if (typeof senha !== "string" || !senhaConfere(senha, config.senhaDono)) {
+      loginsErrados.registrar(endereco);
       return c.json({ erro: "Senha incorreta" }, 401);
     }
     const expira = Date.now() + DURACAO_SESSAO_SEGUNDOS * 1000;
@@ -197,11 +279,7 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
   app.use("/painel", exigirLoginNaPagina);
   app.use("/api/painel/*", exigirLoginNaApi);
 
-  app.get("/painel", (c) =>
-    c.html(
-      `<!doctype html><meta charset="utf-8"><title>Painel</title><h1>Painel</h1>`,
-    ),
-  );
+  app.get("/painel", (c) => c.html(pagina("Painel", "<h1>Painel</h1>")));
 
   app.get("/api/painel/agenda", (c) =>
     c.json(agenda.agendaDoDia(c.req.query("data") ?? "")),

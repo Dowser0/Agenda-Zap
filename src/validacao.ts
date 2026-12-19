@@ -28,7 +28,17 @@ export function validarNomeServico(nome: string): Resultado<string> {
   return validarTexto(nome, 60, "Nome deve ter entre 1 e 60 caracteres");
 }
 
+// eslint-disable-next-line no-control-regex -- é justamente o que queremos detectar
+const CONTROLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const LINK =
+  /https?:|www\.|[a-z0-9-]+\.(com|net|org|br|io|me|ly|xyz|info|link|app|site|online|top|shop|click)\b/i;
+
 export function validarNomeCliente(nome: string): Resultado<string> {
+  // O nome vai dentro da mensagem de WhatsApp: links e quebras de linha
+  // permitiriam usar o número do negócio para mandar golpe a outras pessoas.
+  if (CONTROLE.test(nome) || LINK.test(nome)) {
+    return falha("O nome não pode ter links nem quebras de linha");
+  }
   return validarTexto(nome, 80, "Informe seu nome (até 80 caracteres)");
 }
 
