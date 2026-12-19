@@ -612,3 +612,10 @@ Escolhas aprovadas: pagamento do **valor total** por **Pix**, vaga reservada por
 - Quando: o sistema roda ou registra erros
 - Espero: as chaves nunca aparecem no código, no GitHub, nas páginas nem nos logs
 - Tipo: erro
+
+## C80 — Modelos que a Meta aceita (veio da implementação)
+
+- Dado: os modelos de mensagem do sistema
+- Quando: são enviados para a Meta aprovar
+- Espero: nenhum começa nem termina com um valor variável, os números {{1}}, {{2}}... não pulam, e cada um tem até 1024 caracteres (a Meta recusa modelos assim)
+- Tipo: limite

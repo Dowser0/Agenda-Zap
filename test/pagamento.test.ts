@@ -132,9 +132,10 @@ describe("Reserva e pagamento", () => {
     expect(paraCliente).toHaveLength(1);
     expect(paraCliente[0]?.texto).toContain("R$ 45,00");
     expect(paraCliente[0]?.texto).toContain("21/12/2026 às 10:00");
-    expect(paraBarbeiro.map((m) => m.texto)).toEqual([
+    expect(paraBarbeiro).toHaveLength(1);
+    expect(paraBarbeiro[0]?.texto).toContain(
       "Novo agendamento: João, Corte, seg 21/12 às 10:00, pago R$ 45,00",
-    ]);
+    );
     expect(c.agenda.agendaDoDia("2026-12-21").ativos).toHaveLength(1);
   });
 
@@ -147,8 +148,8 @@ describe("Reserva e pagamento", () => {
       expect.fail(r.erro);
     }
     await marcar(agenda, r.valor.id, "2026-12-21", "10:00");
-    expect(carteiro.enviadas.find((m) => m.para === BARBEIRO)?.texto).toBe(
-      "Novo agendamento: João, Corte, seg 21/12 às 10:00",
+    expect(carteiro.enviadas.find((m) => m.para === BARBEIRO)?.texto).toContain(
+      "Novo agendamento: João, Corte, seg 21/12 às 10:00.",
     );
   });
 
@@ -323,7 +324,7 @@ describe("Cancelamento com dinheiro de volta", () => {
     expect(novas.find((m) => m.para === CLIENTE)?.texto).toContain(
       "Cancelado. Devolvemos R$ 45,00 no seu Pix",
     );
-    expect(novas.find((m) => m.para === BARBEIRO)?.texto).toBe(
+    expect(novas.find((m) => m.para === BARBEIRO)?.texto).toContain(
       "Cancelado: João, Corte, seg 21/12 às 10:00",
     );
   });
