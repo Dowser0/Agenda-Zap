@@ -10,6 +10,15 @@ interface ServicoNaTela {
   id: string;
   nome: string;
   duracaoMinutos: number;
+  /** 0 = sem cobrança. */
+  precoCentavos?: number;
+}
+
+interface PixNaTela {
+  copiaECola: string;
+  qrCodeBase64: string;
+  valorCentavos: number;
+  segundosRestantes: number;
 }
 
 interface DiaNaTela {
@@ -23,9 +32,12 @@ interface ConfirmacaoNaTela {
   data: string;
   hora: string;
   linkCancelar: string;
+  codigo?: string;
+  situacao?: string;
+  pix?: PixNaTela;
 }
 
-type Etapa = "servico" | "quando" | "dados" | "sucesso";
+type Etapa = "servico" | "quando" | "dados" | "pagamento" | "sucesso";
 
 const SEM_CONEXAO = "Não foi possível conectar. Tente de novo.";
 const MESES = [
@@ -52,6 +64,36 @@ const NOMES_DOS_DIAS: Record<string, string> = {
   sab: "sáb",
   dom: "dom",
 };
+
+/** 4550 → "R$ 45,50" (igual a src/dinheiro.ts; este arquivo não importa nada). */
+function reais(centavos: number): string {
+  const inteiro = Math.floor(centavos / 100)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const resto = (centavos % 100).toString().padStart(2, "0");
+  return `R$ ${inteiro},${resto}`;
+}
+
+function temPreco(s: ServicoNaTela | null): boolean {
+  return (s?.precoCentavos ?? 0) > 0;
+}
+
+/** 900 → "15:00" */
+function relogioDe(segundos: number): string {
+  const s = Math.max(0, Math.floor(segundos));
+  const min = Math.floor(s / 60)
+    .toString()
+    .padStart(2, "0");
+  return `${min}:${(s % 60).toString().padStart(2, "0")}`;
+}
+
+/** Espera sem segurar o Node aberto (nos testes) e sem nada no navegador. */
+function depois(ms: number, acao: () => void): void {
+  const t: unknown = setTimeout(acao, ms);
+  if (typeof t === "object" && t !== null && "unref" in t) {
+    (t as { unref: () => void }).unref();
+  }
+}
 
 function nomeDoDia(semana: string): string {
   return NOMES_DOS_DIAS[semana] ?? semana;
@@ -98,9 +140,10 @@ class ErroDoServidor extends Error {}
 export function iniciarApp(
   raiz: HTMLElement,
   buscar: typeof fetch,
-  _opcoes?: { intervaloMs?: number },
+  opcoes?: { intervaloMs?: number },
 ): void {
   const doc = raiz.ownerDocument;
+  const intervaloMs = opcoes?.intervaloMs ?? 3000;
 
   const estado = {
     negocio: "",
@@ -119,6 +162,14 @@ export function iniciarApp(
     tentarDeNovo: null as (() => void) | null,
     enviando: false,
     confirmacao: null as ConfirmacaoNaTela | null,
+    modoTeste: false,
+    /** Pagamento: Pix em aberto, prazo e se o prazo acabou. */
+    pix: null as PixNaTela | null,
+    prazo: 0,
+    prazoAcabou: false,
+    pago: false,
+    /** Muda a cada reserva, para parar a consulta de uma reserva antiga. */
+    rodada: 0,
   };
 
   /**
@@ -240,9 +291,13 @@ export function iniciarApp(
       pedir("/api/publico/negocio"),
       pedir("/api/publico/servicos"),
     ]);
-    const nome = (exigirOk(negocio) as { nome?: unknown } | null)?.nome;
+    const info = exigirOk(negocio) as {
+      nome?: unknown;
+      modoTeste?: unknown;
+    } | null;
     const lista = exigirOk(servicos);
-    estado.negocio = typeof nome === "string" ? nome : "";
+    estado.negocio = typeof info?.nome === "string" ? info.nome : "";
+    estado.modoTeste = info?.modoTeste === true;
     estado.servicos = Array.isArray(lista) ? (lista as ServicoNaTela[]) : [];
     desenhar();
   }
@@ -325,8 +380,14 @@ export function iniciarApp(
     }
     estado.enviando = false;
     if (r.status === 201) {
-      estado.confirmacao = r.corpo as ConfirmacaoNaTela;
+      const c = r.corpo as ConfirmacaoNaTela;
+      estado.confirmacao = c;
       estado.erro = "";
+      if (c.situacao === "aguardando-pagamento" && c.pix !== undefined) {
+        comecarPagamento(c.pix);
+        return;
+      }
+      estado.pago = false;
       estado.etapa = "sucesso";
       desenhar();
       return;
@@ -341,6 +402,160 @@ export function iniciarApp(
       return;
     }
     desenhar();
+  }
+
+  // ---------- Pagamento ----------
+
+  function comecarPagamento(pix: PixNaTela): void {
+    estado.pix = pix;
+    estado.prazo = Date.now() + pix.segundosRestantes * 1000;
+    estado.prazoAcabou = false;
+    estado.pago = false;
+    estado.etapa = "pagamento";
+    estado.rodada++;
+    desenhar();
+    const rodada = estado.rodada;
+    depois(intervaloMs, () => {
+      void acompanhar(rodada);
+    });
+    contarTempo(rodada);
+  }
+
+  function aindaPagando(rodada: number): boolean {
+    return (
+      rodada === estado.rodada &&
+      estado.etapa === "pagamento" &&
+      !estado.prazoAcabou
+    );
+  }
+
+  /** Atualiza só o relógio, sem redesenhar a tela (não tira o foco). */
+  function contarTempo(rodada: number): void {
+    if (!aindaPagando(rodada)) {
+      return;
+    }
+    const restam = (estado.prazo - Date.now()) / 1000;
+    const relogio = raiz.querySelector(".prazo-relogio");
+    if (relogio !== null) {
+      relogio.textContent = relogioDe(restam);
+    }
+    depois(1000, () => {
+      contarTempo(rodada);
+    });
+  }
+
+  /** Pergunta ao servidor, de tempos em tempos, se o Pix já caiu. */
+  async function acompanhar(rodada: number): Promise<void> {
+    if (!aindaPagando(rodada)) {
+      return;
+    }
+    const codigo = estado.confirmacao?.codigo ?? "";
+    try {
+      const r = await pedir(
+        `/api/publico/reservas/${encodeURIComponent(codigo)}`,
+      );
+      if (aindaPagando(rodada) && r.status === 200) {
+        tratarSituacao(r.corpo);
+      }
+    } catch {
+      // Sem conexão por um instante: tenta de novo na próxima volta.
+    }
+    if (aindaPagando(rodada)) {
+      depois(intervaloMs, () => {
+        void acompanhar(rodada);
+      });
+    }
+  }
+
+  function tratarSituacao(corpo: unknown): void {
+    const r = corpo as {
+      situacao?: string;
+      pix?: { segundosRestantes?: number };
+    } | null;
+    switch (r?.situacao) {
+      case "confirmado":
+        estado.pago = true;
+        estado.etapa = "sucesso";
+        avancarNoHistorico();
+        desenhar();
+        return;
+      case "expirado":
+      case "cancelado":
+        estado.prazoAcabou = true;
+        desenhar();
+        return;
+      case "em-revisao":
+        estado.erro =
+          "Recebemos um valor diferente do combinado. O estabelecimento vai conferir e falar com você.";
+        estado.prazoAcabou = true;
+        desenhar();
+        return;
+      default: {
+        const s = r?.pix?.segundosRestantes;
+        if (typeof s === "number") {
+          estado.prazo = Date.now() + s * 1000;
+        }
+      }
+    }
+  }
+
+  function simularPagamento(): void {
+    const codigo = estado.confirmacao?.codigo ?? "";
+    const rodada = estado.rodada;
+    comConexao(async () => {
+      exigirOk(
+        await pedir(`/api/teste/pagar/${encodeURIComponent(codigo)}`, {
+          method: "POST",
+        }),
+      );
+      await acompanhar(rodada);
+    });
+  }
+
+  function copiarCodigo(botaoCopiar: HTMLButtonElement): void {
+    const codigo = estado.pix?.copiaECola ?? "";
+    const avisar = (texto: string) => {
+      botaoCopiar.textContent = texto;
+      depois(2000, () => {
+        botaoCopiar.textContent = "Copiar código";
+      });
+    };
+    const area = janela?.navigator.clipboard;
+    if (area === undefined) {
+      selecionarCodigo();
+      avisar("Selecione e copie");
+      return;
+    }
+    area.writeText(codigo).then(
+      () => {
+        avisar("Copiado!");
+      },
+      () => {
+        selecionarCodigo();
+        avisar("Selecione e copie");
+      },
+    );
+  }
+
+  function selecionarCodigo(): void {
+    const campoCodigo = raiz.querySelector<HTMLTextAreaElement>(
+      "#campo-copia-e-cola",
+    );
+    campoCodigo?.focus();
+    campoCodigo?.select();
+  }
+
+  function escolherOutroHorario(): void {
+    estado.rodada++;
+    estado.pix = null;
+    estado.prazoAcabou = false;
+    estado.confirmacao = null;
+    estado.hora = null;
+    estado.horarios = null;
+    estado.erro = "";
+    estado.etapa = "quando";
+    desenhar();
+    comConexao(carregarDias);
   }
 
   // ---------- Ações da pessoa ----------
@@ -380,6 +595,9 @@ export function iniciarApp(
   }
 
   function voltar(): void {
+    if (estado.etapa === "pagamento") {
+      return; // a vaga está reservada: fica na tela do Pix
+    }
     estado.erro = "";
     estado.tentarDeNovo = null;
     estado.etapa = estado.etapa === "dados" ? "quando" : "servico";
@@ -393,6 +611,10 @@ export function iniciarApp(
     estado.horarios = null;
     estado.dias = null;
     estado.confirmacao = null;
+    estado.pix = null;
+    estado.pago = false;
+    estado.prazoAcabou = false;
+    estado.rodada++;
     estado.erro = "";
     estado.etapa = "servico";
     desenhar();
@@ -450,8 +672,11 @@ export function iniciarApp(
   }
 
   function progresso(): HTMLElement {
-    const ordem: Etapa[] = ["servico", "quando", "dados"];
-    const atual = estado.etapa === "sucesso" ? 3 : ordem.indexOf(estado.etapa);
+    const ordem: Etapa[] = temPreco(estado.servico)
+      ? ["servico", "quando", "dados", "pagamento"]
+      : ["servico", "quando", "dados"];
+    const atual =
+      estado.etapa === "sucesso" ? ordem.length : ordem.indexOf(estado.etapa);
     const barra = el("div", { class: "passos", "aria-hidden": "true" });
     for (let i = 0; i < ordem.length; i++) {
       barra.append(el("div", { class: i <= atual ? "passo feito" : "passo" }));
@@ -489,6 +714,16 @@ export function iniciarApp(
               { class: "servico-duracao" },
               `${String(s.duracaoMinutos)} min`,
             ),
+            ...(temPreco(s)
+              ? [
+                  el("span", { class: "separador" }, " · "),
+                  el(
+                    "span",
+                    { class: "servico-preco" },
+                    reais(s.precoCentavos ?? 0),
+                  ),
+                ]
+              : []),
           ],
           () => {
             escolherServico(s);
@@ -585,6 +820,9 @@ export function iniciarApp(
       linha("Serviço", estado.servico?.nome ?? ""),
       linha("Dia", dataCurta(estado.data ?? "", dia?.semana)),
       linha("Horário", estado.hora ?? ""),
+      ...(temPreco(estado.servico)
+        ? [linha("Valor", reais(estado.servico?.precoCentavos ?? 0))]
+        : []),
     );
   }
 
@@ -605,8 +843,11 @@ export function iniciarApp(
     });
     whats.value = estado.whatsapp;
 
+    const rotuloBotao = temPreco(estado.servico)
+      ? "Ir para o pagamento"
+      : "Confirmar agendamento";
     const confirmarBotao = botao(
-      "Confirmar agendamento",
+      rotuloBotao,
       () => {
         if (estado.enviando || confirmarBotao.disabled) {
           return;
@@ -615,13 +856,17 @@ export function iniciarApp(
         estado.erro = "";
         areaErro.textContent = "";
         confirmarBotao.disabled = true;
-        confirmarBotao.textContent = "Agendando…";
+        confirmarBotao.textContent = temPreco(estado.servico)
+          ? "Gerando o Pix…"
+          : "Agendando…";
         comConexao(confirmar, travarEnvio);
       },
       { class: "principal" },
     );
     if (estado.enviando) {
-      confirmarBotao.textContent = "Agendando…";
+      confirmarBotao.textContent = temPreco(estado.servico)
+        ? "Gerando o Pix…"
+        : "Agendando…";
     }
     const atualizarBotao = () => {
       const pronto =
@@ -667,6 +912,85 @@ export function iniciarApp(
     ];
   }
 
+  function telaPagamento(): HTMLElement[] {
+    const pix = estado.pix;
+    if (pix === null) {
+      return [];
+    }
+    if (estado.prazoAcabou) {
+      return [
+        el(
+          "section",
+          { class: "cartao" },
+          el("h2", {}, "O prazo para pagar acabou"),
+          el(
+            "p",
+            { class: "aviso" },
+            "O horário foi liberado. Se você pagou agora há pouco, o valor volta para o seu Pix.",
+          ),
+        ),
+        botao("Escolher outro horário", escolherOutroHorario, {
+          class: "principal",
+        }),
+      ];
+    }
+    const codigo = el("textarea", {
+      id: "campo-copia-e-cola",
+      readonly: "",
+      rows: "3",
+      "aria-label": "Código Pix copia e cola",
+    });
+    codigo.value = pix.copiaECola;
+    codigo.textContent = pix.copiaECola;
+    const copiar = botao(
+      "Copiar código",
+      () => {
+        copiar.blur();
+        copiarCodigo(copiar);
+      },
+      { class: "principal" },
+    );
+    const restam = (estado.prazo - Date.now()) / 1000;
+    const partes: HTMLElement[] = [
+      el("h2", {}, "Pague com Pix"),
+      el(
+        "section",
+        { class: "cartao pix" },
+        el("p", { class: "pix-valor" }, reais(pix.valorCentavos)),
+        el("img", {
+          class: "pix-qr",
+          src: `data:image/png;base64,${pix.qrCodeBase64}`,
+          alt: "QR Code do Pix",
+          width: "220",
+          height: "220",
+        }),
+        el(
+          "p",
+          { class: "prazo" },
+          "Seu horário fica reservado por ",
+          el("strong", { class: "prazo-relogio" }, relogioDe(restam)),
+        ),
+        el("label", { for: "campo-copia-e-cola" }, "Pix copia e cola"),
+        codigo,
+        copiar,
+        el(
+          "p",
+          { class: "dica" },
+          "Assim que o pagamento cair, esta tela confirma sozinha.",
+        ),
+      ),
+      resumo(),
+    ];
+    if (estado.modoTeste) {
+      partes.push(
+        botao("Simular pagamento (teste)", simularPagamento, {
+          class: "secundario",
+        }),
+      );
+    }
+    return partes;
+  }
+
   function telaSucesso(): HTMLElement[] {
     const c = estado.confirmacao;
     if (c === null) {
@@ -682,7 +1006,13 @@ export function iniciarApp(
         "section",
         { class: "cartao" },
         el("div", { class: "sucesso-icone", "aria-hidden": "true" }, "✓"),
-        el("h2", {}, "Horário marcado!"),
+        el(
+          "h2",
+          {},
+          estado.pago
+            ? "Pagamento recebido! Horário confirmado"
+            : "Horário marcado!",
+        ),
         el(
           "dl",
           { class: "resumo" },
@@ -747,6 +1077,9 @@ export function iniciarApp(
         break;
       case "dados":
         conteudo.push(...telaDados());
+        break;
+      case "pagamento":
+        conteudo.push(...telaPagamento());
         break;
       case "sucesso":
         conteudo.push(...telaSucesso());

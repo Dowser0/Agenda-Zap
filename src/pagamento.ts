@@ -52,7 +52,8 @@ function desenhoDeQrCode(semente: string): string {
   for (let y = 0; y < px; y++) {
     linhas[y * (px + 1)] = 0;
     for (let x = 0; x < px; x++) {
-      const escuro = bits[Math.floor(y / escala) * lado + Math.floor(x / escala)];
+      const escuro =
+        bits[Math.floor(y / escala) * lado + Math.floor(x / escala)];
       linhas[y * (px + 1) + 1 + x] = escuro === 1 ? 0 : 255;
     }
   }

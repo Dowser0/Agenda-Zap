@@ -1,7 +1,9 @@
 import { serve } from "@hono/node-server";
 import { Agenda } from "./agenda.js";
+import { CobradorAsaas } from "./asaas.js";
 import { criarApp } from "./http.js";
-import type { Carteiro } from "./tipos.js";
+import { CobradorSimulado } from "./pagamento.js";
+import type { Carteiro, Cobrador } from "./tipos.js";
 import { CarteiroDeTerminal, CarteiroWhatsApp } from "./whatsapp.js";
 
 function obrigatoria(nome: string): string {
@@ -19,6 +21,36 @@ const carteiro: Carteiro =
     ? new CarteiroWhatsApp({ idDoNumero, token })
     : new CarteiroDeTerminal();
 
+function opcional(nome: string): string | undefined {
+  const valor = process.env[nome]?.trim();
+  return valor === undefined || valor === "" ? undefined : valor;
+}
+
+const modoTeste = opcional("MODO_TESTE") === "sim";
+const chaveAsaas = opcional("ASAAS_CHAVE");
+let cobrador: Cobrador;
+let tokenWebhook: string | undefined;
+if (chaveAsaas === undefined) {
+  if (!modoTeste) {
+    throw new Error(
+      "Defina ASAAS_CHAVE (Pix de verdade) ou MODO_TESTE=sim (Pix simulado)",
+    );
+  }
+  cobrador = new CobradorSimulado();
+  console.log("Pix SIMULADO: nenhuma cobrança de verdade será criada.");
+} else {
+  cobrador = new CobradorAsaas({
+    chave: chaveAsaas,
+    urlBase: opcional("ASAAS_URL") ?? "https://api-sandbox.asaas.com/v3",
+    clienteId: obrigatoria("ASAAS_CLIENTE_ID"),
+  });
+  tokenWebhook = obrigatoria("ASAAS_TOKEN_WEBHOOK");
+  if (tokenWebhook.length < 32) {
+    throw new Error("ASAAS_TOKEN_WEBHOOK precisa ter pelo menos 32 caracteres");
+  }
+}
+
+const whatsappBarbeiro = opcional("WHATSAPP_BARBEIRO");
 const agenda = new Agenda({
   banco: process.env.BANCO ?? "agenda.db",
   relogio: { agora: () => new Date() },
@@ -27,7 +59,9 @@ const agenda = new Agenda({
     nome: obrigatoria("NEGOCIO_NOME"),
     telefone: obrigatoria("NEGOCIO_TELEFONE"),
     urlBase: obrigatoria("URL_BASE"),
+    ...(whatsappBarbeiro === undefined ? {} : { whatsappBarbeiro }),
   },
+  cobrador,
 });
 
 const senhaDono = obrigatoria("SENHA_DONO");
@@ -38,6 +72,8 @@ if (senhaDono.length < 12) {
 const app = criarApp(agenda, {
   senhaDono,
   segredoSessao: obrigatoria("SEGREDO_SESSAO"),
+  modoTeste,
+  ...(tokenWebhook === undefined ? {} : { tokenWebhook }),
 });
 
 setInterval(() => {

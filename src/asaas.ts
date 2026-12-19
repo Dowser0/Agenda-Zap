@@ -80,7 +80,9 @@ export class CobradorAsaas implements Cobrador {
     });
     if (!resposta.ok) {
       // Só o código HTTP: a resposta e a chave nunca vão para o erro.
-      throw new Error(`Asaas recusou o pedido: HTTP ${String(resposta.status)}`);
+      throw new Error(
+        `Asaas recusou o pedido: HTTP ${String(resposta.status)}`,
+      );
     }
     return (await resposta.json()) as unknown;
   }

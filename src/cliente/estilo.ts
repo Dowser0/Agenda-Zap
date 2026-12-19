@@ -181,6 +181,26 @@ input {
   min-height: 44px;
 }
 .tentar { margin-top: 10px; }
+.servico-duracao { margin-left: auto; }
+.servico-preco { color: var(--destaque); font-weight: 700; white-space: nowrap; }
+.pix { display: grid; gap: 12px; justify-items: center; text-align: center; }
+.pix-valor { font-size: 1.8rem; font-weight: 700; margin: 0; font-variant-numeric: tabular-nums; }
+.pix-qr { width: 220px; height: 220px; image-rendering: pixelated; border: 1px solid var(--linha); border-radius: 12px; padding: 8px; background: #fff; }
+.prazo { margin: 0; color: var(--suave); }
+.prazo-relogio { color: var(--texto); font-variant-numeric: tabular-nums; }
+.pix label { justify-self: start; }
+textarea {
+  font: 0.85rem/1.4 ui-monospace, Menlo, Consolas, monospace;
+  width: 100%;
+  border: 1px solid var(--borda);
+  border-radius: 12px;
+  padding: 10px 12px;
+  resize: none;
+  word-break: break-all;
+  color: var(--texto);
+  background: #faf8f4;
+}
+.secundario { width: 100%; margin-top: 12px; border-style: dashed; color: var(--suave); }
 .carregando { color: var(--suave); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 `;
