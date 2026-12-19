@@ -84,3 +84,9 @@ export interface MensagemComFalha {
   tipo: string;
   tentativas: number;
 }
+
+export interface DiaDaFaixa {
+  data: string;
+  semana: DiaSemana;
+  disponivel: boolean;
+}

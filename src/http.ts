@@ -4,6 +4,12 @@ import { Hono, type Context } from "hono";
 import { getSignedCookie, setSignedCookie } from "hono/cookie";
 import { defineMiddleware } from "hono/handler";
 import type { Agenda } from "./agenda.js";
+import {
+  paginaAgendamento,
+  paginaCancelar,
+  paginaJaCancelado,
+  paginaResultado,
+} from "./cliente/paginas.js";
 import { LimiteDeTaxa } from "./limite.js";
 import type { DiaSemana, Funcionamento, PedidoAgendamento } from "./tipos.js";
 
@@ -29,19 +35,6 @@ function enderecoDe(c: Context): string {
   } catch {
     return "local";
   }
-}
-
-function escapar(texto: string): string {
-  return texto
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function pagina(titulo: string, corpo: string): string {
-  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapar(titulo)}</title></head><body>${corpo}</body></html>`;
 }
 
 function resumo(texto: string): Buffer {
@@ -188,41 +181,48 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
   app.get("/cancelar/:codigo", (c) => {
     const r = agenda.consultarPeloLink(c.req.param("codigo"));
     if (!r.ok) {
-      return c.html(pagina("Link inválido", "<h1>Link inválido</h1>"), 404);
-    }
-    const h = r.valor;
-    const dados = `<p>${escapar(h.servico)} na ${escapar(h.negocio)}, ${escapar(h.data)} às ${escapar(h.hora)}.</p>`;
-    if (h.cancelado) {
       return c.html(
-        pagina("Cancelado", `<h1>Este horário já foi cancelado</h1>${dados}`),
+        paginaResultado(agenda.nomeDoNegocio, "Link inválido", false),
+        404,
       );
     }
     return c.html(
-      pagina(
-        "Cancelar horário",
-        `<h1>Cancelar horário</h1>${dados}<form method="post"><button type="submit">Confirmar cancelamento</button></form>`,
-      ),
+      r.valor.cancelado ? paginaJaCancelado(r.valor) : paginaCancelar(r.valor),
     );
   });
 
   app.post("/cancelar/:codigo", async (c) => {
     const r = await agenda.cancelarPeloLink(c.req.param("codigo"));
     if (r.ok) {
-      return c.html(pagina("Cancelado", `<h1>${escapar(r.valor)}</h1>`));
+      return c.html(paginaResultado(agenda.nomeDoNegocio, r.valor, true));
     }
     return c.html(
-      pagina("Não foi possível cancelar", `<h1>${escapar(r.erro)}</h1>`),
+      paginaResultado(agenda.nomeDoNegocio, r.erro, false),
       r.erro === "Link inválido" ? 404 : 409,
     );
   });
+
+  // ---------- Tela de agendamento ----------
+
+  app.get("/", (c) => c.html(paginaAgendamento(agenda.nomeDoNegocio)));
+
+  app.get("/api/publico/negocio", (c) =>
+    c.json({ nome: agenda.nomeDoNegocio }),
+  );
+
+  app.get("/api/publico/dias", (c) =>
+    c.json(agenda.diasDisponiveis(c.req.query("servico") ?? "")),
+  );
 
   // ---------- Login ----------
 
   app.get("/login", (c) =>
     c.html(
-      pagina(
-        "Entrar",
-        "<h1>Painel do estabelecimento</h1><p>Entre com a senha do painel.</p>",
+      paginaResultado(
+        agenda.nomeDoNegocio,
+        "Entre com a senha do painel",
+        false,
+        "Painel do estabelecimento",
       ),
     ),
   );
@@ -279,7 +279,16 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
   app.use("/painel", exigirLoginNaPagina);
   app.use("/api/painel/*", exigirLoginNaApi);
 
-  app.get("/painel", (c) => c.html(pagina("Painel", "<h1>Painel</h1>")));
+  app.get("/painel", (c) =>
+    c.html(
+      paginaResultado(
+        agenda.nomeDoNegocio,
+        "Painel",
+        false,
+        "Painel do estabelecimento",
+      ),
+    ),
+  );
 
   app.get("/api/painel/agenda", (c) =>
     c.json(agenda.agendaDoDia(c.req.query("data") ?? "")),

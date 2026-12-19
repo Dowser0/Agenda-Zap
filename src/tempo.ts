@@ -92,3 +92,12 @@ export function inicioDoDiaSeguinte(data: string, fuso: string): number {
   }
   return dia.plus({ days: 1 }).toMillis();
 }
+
+/** "2026-12-31" + 1 → "2027-01-01" */
+export function somarDias(data: string, dias: number, fuso: string): string {
+  const dia = diaLocal(data, fuso);
+  if (dia === null) {
+    throw new Error(`Data inválida: ${data}`);
+  }
+  return dia.plus({ days: dias }).toFormat("yyyy-MM-dd");
+}

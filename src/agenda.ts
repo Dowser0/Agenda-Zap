@@ -12,6 +12,7 @@ import {
   local,
   paraHora,
   paraMinutos,
+  somarDias,
 } from "./tempo.js";
 import type {
   AgendaDoDia,
@@ -19,6 +20,7 @@ import type {
   Carteiro,
   ConfigNegocio,
   Confirmacao,
+  DiaDaFaixa,
   DiaNoLink,
   DiaSemana,
   Funcionamento,
@@ -196,6 +198,26 @@ export class Agenda {
       return { situacao: "lotado", aviso: "Sem horários livres neste dia" };
     }
     return { situacao: "ok", horarios };
+  }
+
+  /** Os próximos dias que podem ser agendados, de hoje até o limite. */
+  diasDisponiveis(servicoId: string): DiaDaFaixa[] {
+    const { fuso, diasMaximos } = this.regras;
+    const hoje = local(this.agora(), fuso).data;
+    const dias: DiaDaFaixa[] = [];
+    for (let i = 0; i <= diasMaximos; i++) {
+      const data = somarDias(hoje, i, fuso);
+      dias.push({
+        data,
+        semana: diaDaSemana(data, fuso) ?? "seg",
+        disponivel: this.horariosDoDia(servicoId, data).situacao === "ok",
+      });
+    }
+    return dias;
+  }
+
+  get nomeDoNegocio(): string {
+    return this.negocio.nome;
   }
 
   /** Confere se a data pode ser agendada e devolve o expediente dela. */
