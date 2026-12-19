@@ -444,8 +444,8 @@ export function iniciarApp(
     });
   }
 
-  /** Pergunta ao servidor, de tempos em tempos, se o Pix já caiu. */
-  async function acompanhar(rodada: number): Promise<void> {
+  /** Pergunta ao servidor uma vez se o Pix já caiu. */
+  async function consultar(rodada: number): Promise<void> {
     if (!aindaPagando(rodada)) {
       return;
     }
@@ -460,6 +460,11 @@ export function iniciarApp(
     } catch {
       // Sem conexão por um instante: tenta de novo na próxima volta.
     }
+  }
+
+  /** Consulta de tempos em tempos (uma única repetição por reserva). */
+  async function acompanhar(rodada: number): Promise<void> {
+    await consultar(rodada);
     if (aindaPagando(rodada)) {
       depois(intervaloMs, () => {
         void acompanhar(rodada);
@@ -508,7 +513,7 @@ export function iniciarApp(
           method: "POST",
         }),
       );
-      await acompanhar(rodada);
+      await consultar(rodada);
     });
   }
 

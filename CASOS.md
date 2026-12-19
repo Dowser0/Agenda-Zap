@@ -619,3 +619,49 @@ Escolhas aprovadas: pagamento do **valor total** por **Pix**, vaga reservada por
 - Quando: são enviados para a Meta aprovar
 - Espero: nenhum começa nem termina com um valor variável, os números {{1}}, {{2}}... não pulam, e cada um tem até 1024 caracteres (a Meta recusa modelos assim)
 - Tipo: limite
+
+## Casos que vieram da revisão do pagamento
+
+## C81 — Devolução interrompida não some
+
+- Dado: um agendamento pago sendo cancelado
+- Quando: o programa para (ou o Asaas demora) no meio da devolução
+- Espero: a devolução já aparece como pendente no painel, com o aviso de conferir no Asaas antes de devolver à mão
+- Tipo: erro
+
+## C82 — Aviso de pagamento com valor zero
+
+- Dado: uma reserva aguardando Pix
+- Quando: chega um aviso de pagamento com valor zero
+- Espero: o aviso é ignorado
+- Tipo: limite
+
+## C83 — Prazo acabou: Pix sai do ar
+
+- Dado: uma reserva cujo prazo de 15 minutos acabou
+- Quando: o sistema faz a rotina de mensagens, ou o cliente abre o link
+- Espero: a cobrança é cancelada no Asaas (ninguém consegue pagar depois) e o link mostra a reserva como encerrada
+- Tipo: limite
+
+## C84 — Desistir antes de pagar
+
+- Dado: uma reserva ainda não paga, a menos de 2 horas do horário
+- Quando: o cliente cancela pelo link
+- Espero: a vaga é liberada na hora, o Pix sai do ar e nenhuma mensagem é enviada
+- Tipo: normal
+
+## C85 — Pix que chega tarde explica o motivo
+
+- Dado: uma reserva que expirou ou foi cancelada
+- Quando: o Pix chega mesmo assim
+- Espero: o valor é devolvido e o cliente recebe uma mensagem dizendo o motivo certo (prazo acabou ou reserva cancelada); se a devolução falhar, ele é avisado de que o estabelecimento vai devolver
+- Tipo: erro
+
+## C86 — Atualizar sem perder lembretes
+
+- Dado: um banco da versão anterior com lembretes já programados
+- Quando: o sistema novo é instalado por cima
+- Espero: os lembretes saem com os valores certos no modelo da Meta
+- Tipo: limite
+
+Também da revisão: o servidor não sobe com `MODO_TESTE=sim` junto com a chave do Asaas, `ASAAS_URL` é obrigatória com a chave, e o botão "Simular pagamento" não cria uma segunda consulta repetida.

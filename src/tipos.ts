@@ -71,6 +71,8 @@ export interface CobrancaPix {
 export interface Cobrador {
   criarCobranca(pedido: PedidoCobranca): Promise<CobrancaPix>;
   devolver(cobrancaId: string): Promise<void>;
+  /** Tira do ar um Pix não pago (prazo acabou ou reserva cancelada). */
+  cancelar?(cobrancaId: string): Promise<void>;
 }
 
 export interface AvisoDePagamento {

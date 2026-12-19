@@ -39,9 +39,20 @@ if (chaveAsaas === undefined) {
   cobrador = new CobradorSimulado();
   console.log("Pix SIMULADO: nenhuma cobrança de verdade será criada.");
 } else {
+  if (modoTeste) {
+    // Com Pix de verdade, o botão "Simular pagamento" confirmaria horários
+    // sem ninguém pagar.
+    throw new Error("MODO_TESTE=sim não pode ser usado junto com ASAAS_CHAVE");
+  }
+  const urlAsaas = obrigatoria("ASAAS_URL");
+  console.log(
+    urlAsaas.includes("sandbox")
+      ? "Pix pelo Asaas em modo de TESTE (sandbox)."
+      : "Pix pelo Asaas em PRODUÇÃO (dinheiro de verdade).",
+  );
   cobrador = new CobradorAsaas({
     chave: chaveAsaas,
-    urlBase: opcional("ASAAS_URL") ?? "https://api-sandbox.asaas.com/v3",
+    urlBase: urlAsaas,
     clienteId: obrigatoria("ASAAS_CLIENTE_ID"),
   });
   tokenWebhook = obrigatoria("ASAAS_TOKEN_WEBHOOK");

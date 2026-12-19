@@ -59,6 +59,13 @@ export class CobradorFalso implements Cobrador {
   devolucoes: string[] = [];
   foraDoAr = false;
   devolucaoFalha = false;
+  /** Devolução que nunca responde (o programa "cai" no meio). */
+  devolucaoTravada = false;
+  canceladas: string[] = [];
+  cancelar(cobrancaId: string): Promise<void> {
+    this.canceladas.push(cobrancaId);
+    return Promise.resolve();
+  }
   criarCobranca(pedido: PedidoCobranca): Promise<CobrancaPix> {
     if (this.foraDoAr) {
       return Promise.reject(new Error("Pix fora do ar"));
@@ -75,6 +82,9 @@ export class CobradorFalso implements Cobrador {
   devolver(cobrancaId: string): Promise<void> {
     if (this.devolucaoFalha) {
       return Promise.reject(new Error("Devolução recusada"));
+    }
+    if (this.devolucaoTravada) {
+      return new Promise(() => undefined);
     }
     this.devolucoes.push(cobrancaId);
     return Promise.resolve();

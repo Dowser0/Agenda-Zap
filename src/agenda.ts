@@ -645,9 +645,49 @@ export class Agenda {
    * quiser: cada mensagem sai uma vez só. Chamadas simultâneas entram em fila.
    */
   processarMensagens(): Promise<void> {
-    const rodada = this.fila.then(() => this.enviarPendentes());
+    const rodada = this.fila.then(async () => {
+      await this.expirarReservas();
+      await this.enviarPendentes();
+    });
     this.fila = rodada.catch(() => undefined);
     return rodada;
+  }
+
+  /**
+   * Mensagens criadas antes da versão com modelos da Meta não guardaram os
+   * valores: eles são remontados a partir do agendamento.
+   */
+  private parametrosDaMensagem(
+    id: number,
+    tipo: string,
+    guardados: string[],
+  ): string[] {
+    if (guardados.length > 0) {
+      return guardados;
+    }
+    const linha = this.banco
+      .prepare(
+        `${SELECT_AGENDAMENTO} WHERE a.id = (SELECT agendamento_id FROM mensagens WHERE id = ?)`,
+      )
+      .get(id);
+    if (linha === undefined) {
+      return guardados;
+    }
+    const p = this.partes(paraAgendamento(linha));
+    switch (tipo) {
+      case "lembrete-24h":
+        return [p.servico, p.negocio, p.quando, p.link];
+      case "lembrete-2h":
+        return [p.quando, p.servico, p.negocio, p.link];
+      case "confirmacao":
+        return [p.nome, p.negocio, p.servico, p.quando, p.link];
+      case "cancelado-cliente":
+        return [p.servico, p.negocio, p.quando];
+      case "cancelado-dono":
+        return [p.servico, p.negocio, p.quando, p.telefone];
+      default:
+        return guardados;
+    }
   }
 
   private async enviarPendentes(): Promise<void> {
@@ -696,7 +736,11 @@ export class Agenda {
         await this.carteiro.enviar(texto(msg, "para"), {
           tipo,
           texto: texto(msg, "texto"),
-          parametros: lerParametros(texto(msg, "parametros")),
+          parametros: this.parametrosDaMensagem(
+            id,
+            tipo,
+            lerParametros(texto(msg, "parametros")),
+          ),
         });
         this.banco
           .prepare(
@@ -779,7 +823,7 @@ export class Agenda {
       servico: a.servico,
       data: dataBr,
       hora,
-      cancelado: a.status === "cancelado" || a.status === "expirado",
+      cancelado: this.encerrado(a),
     });
   }
 
@@ -794,10 +838,14 @@ export class Agenda {
       return falha("Link inválido");
     }
     const a = paraAgendamento(linha);
-    if (a.status === "cancelado" || a.status === "expirado") {
+    if (this.encerrado(a)) {
       return falha(ERRO_JA_CANCELADO);
     }
-    if (a.inicio - this.agora() < this.regras.limiteCancelamento) {
+    // Uma reserva que ainda não foi paga pode ser liberada a qualquer hora.
+    if (
+      a.status === "ativo" &&
+      a.inicio - this.agora() < this.regras.limiteCancelamento
+    ) {
       const horas = String(this.regras.limiteCancelamento / HORA);
       return falha(
         `Para cancelar com menos de ${horas} horas, fale direto com o estabelecimento: ${this.negocio.telefone}`,
@@ -825,6 +873,19 @@ export class Agenda {
     return sucesso(null);
   }
 
+  /** Cancelado, expirado ou reserva cujo prazo para pagar já acabou. */
+  private encerrado(a: Agendamento): boolean {
+    return (
+      a.status === "cancelado" ||
+      a.status === "expirado" ||
+      (a.status === "aguardando" &&
+        a.revisao === null &&
+        a.pagoCentavos === 0 &&
+        a.expiraEm !== null &&
+        a.expiraEm <= this.agora())
+    );
+  }
+
   /**
    * Cancela, devolve o Pix se já foi pago e avisa cliente e barbeiro. Uma
    * reserva que ainda não foi paga só é liberada, sem mensagens.
@@ -836,7 +897,11 @@ export class Agenda {
     const estavaConfirmado = a.status === "ativo";
     this.emTransacao(() => {
       this.banco
-        .prepare("UPDATE agendamentos SET status = 'cancelado' WHERE id = ?")
+        .prepare(
+          `UPDATE agendamentos SET status = 'cancelado',
+             devolucao = CASE WHEN pago > 0 THEN 'pendente' ELSE devolucao END
+           WHERE id = ?`,
+        )
         .run(a.id);
       this.banco
         .prepare(
@@ -845,6 +910,9 @@ export class Agenda {
         )
         .run(a.id);
     });
+    if (a.pagoCentavos === 0) {
+      await this.cancelarCobranca(a.cobrancaId);
+    }
     const devolucao = a.pagoCentavos > 0 ? await this.devolver(a) : "nenhuma";
     if (!estavaConfirmado) {
       return;
@@ -914,24 +982,69 @@ export class Agenda {
     await this.enviarSemFalhar();
   }
 
-  /** Pede a devolução do Pix e guarda o resultado. */
-  private async devolver(a: Agendamento): Promise<"feita" | "pendente"> {
-    let resultado: "feita" | "pendente" = "pendente";
-    if (this.cobrador !== undefined && a.cobrancaId !== null) {
-      try {
-        await this.cobrador.devolver(a.cobrancaId);
-        resultado = "feita";
-      } catch (erro) {
-        console.error(
-          "Devolução recusada:",
-          erro instanceof Error ? erro.message : "desconhecido",
-        );
+  /** Tira do ar um Pix que não foi pago, para ninguém pagar depois. */
+  private async cancelarCobranca(cobrancaId: string | null): Promise<void> {
+    if (cobrancaId === null || this.cobrador?.cancelar === undefined) {
+      return;
+    }
+    try {
+      await this.cobrador.cancelar(cobrancaId);
+    } catch (erro) {
+      // Se não der, tudo bem: um pagamento que chegar depois é devolvido.
+      console.error(
+        "Não foi possível cancelar a cobrança:",
+        erro instanceof Error ? erro.message : "desconhecido",
+      );
+    }
+  }
+
+  /**
+   * Marca como expiradas as reservas cujo prazo para pagar acabou e tira o
+   * Pix delas do ar.
+   */
+  async expirarReservas(): Promise<void> {
+    const vencidas = this.banco
+      .prepare(
+        `SELECT id, cobranca_id FROM agendamentos
+         WHERE status = 'aguardando' AND revisao IS NULL AND pago = 0
+           AND expira_em IS NOT NULL AND expira_em <= ?`,
+      )
+      .all(this.agora());
+    for (const v of vencidas) {
+      const r = this.banco
+        .prepare(
+          `UPDATE agendamentos SET status = 'expirado'
+           WHERE id = ? AND status = 'aguardando' AND pago = 0`,
+        )
+        .run(texto(v, "id"));
+      if (Number(r.changes) > 0) {
+        await this.cancelarCobranca(textoOuNulo(v, "cobranca_id"));
       }
     }
+  }
+
+  /**
+   * Pede a devolução do Pix. Antes de chamar, a reserva já está marcada como
+   * devolução "pendente" (assim, se o programa parar no meio, ela aparece no
+   * painel). Só vira "feita" quando o serviço de Pix confirma.
+   */
+  private async devolver(a: Agendamento): Promise<"feita" | "pendente"> {
+    if (this.cobrador === undefined || a.cobrancaId === null) {
+      return "pendente";
+    }
+    try {
+      await this.cobrador.devolver(a.cobrancaId);
+    } catch (erro) {
+      console.error(
+        "Devolução recusada:",
+        erro instanceof Error ? erro.message : "desconhecido",
+      );
+      return "pendente";
+    }
     this.banco
-      .prepare("UPDATE agendamentos SET devolucao = ? WHERE id = ?")
-      .run(resultado, a.id);
-    return resultado;
+      .prepare("UPDATE agendamentos SET devolucao = 'feita' WHERE id = ?")
+      .run(a.id);
+    return "feita";
   }
 
   // ---------- Pagamento ----------
@@ -941,69 +1054,98 @@ export class Agenda {
    * ou atrasado: cada aviso é processado uma vez só.
    */
   async registrarPagamento(aviso: AvisoDePagamento): Promise<void> {
-    const novo = this.banco
-      .prepare("INSERT OR IGNORE INTO eventos_pagamento (id) VALUES (?)")
-      .run(aviso.eventoId);
-    if (Number(novo.changes) === 0) {
+    if (aviso.valorCentavos <= 0) {
       return;
-    }
-    const linha = this.banco
-      .prepare(`${SELECT_AGENDAMENTO} WHERE a.cobranca_id = ?`)
-      .get(aviso.cobrancaId);
-    if (linha === undefined) {
-      return;
-    }
-    const a = paraAgendamento(linha);
-    if (a.pagoCentavos > 0) {
-      return; // essa cobrança já foi paga e tratada
     }
     const agora = this.agora();
-    const dentroDoPrazo =
-      a.status === "aguardando" && (a.expiraEm === null || a.expiraEm > agora);
-    const pago = { ...a, pagoCentavos: aviso.valorCentavos };
+    // Tudo que muda o banco acontece numa transação só, junto com o registro
+    // do aviso: se algo falhar, nada fica gravado e o Asaas manda de novo.
+    const depois = this.emTransacao(
+      ():
+        | { acao: "nada" }
+        | { acao: "confirmar" }
+        | {
+            acao: "devolver";
+            a: Agendamento;
+            motivo: "prazo" | "cancelado";
+          } => {
+        const novo = this.banco
+          .prepare("INSERT OR IGNORE INTO eventos_pagamento (id) VALUES (?)")
+          .run(aviso.eventoId);
+        if (Number(novo.changes) === 0) {
+          return { acao: "nada" };
+        }
+        const linha = this.banco
+          .prepare(`${SELECT_AGENDAMENTO} WHERE a.cobranca_id = ?`)
+          .get(aviso.cobrancaId);
+        if (linha === undefined) {
+          return { acao: "nada" };
+        }
+        const a = paraAgendamento(linha);
+        if (a.pagoCentavos > 0) {
+          return { acao: "nada" }; // essa cobrança já foi paga e tratada
+        }
+        const pago = { ...a, pagoCentavos: aviso.valorCentavos };
+        const dentroDoPrazo =
+          a.status === "aguardando" &&
+          (a.expiraEm === null || a.expiraEm > agora);
+        if (!dentroDoPrazo) {
+          // Pagou depois do prazo (ou de cancelar): a vaga já foi liberada.
+          // A devolução fica "pendente" até o Asaas confirmar.
+          this.banco
+            .prepare(
+              `UPDATE agendamentos SET pago = ?, devolucao = 'pendente',
+               status = CASE WHEN status = 'aguardando' THEN 'expirado' ELSE status END
+             WHERE id = ?`,
+            )
+            .run(aviso.valorCentavos, a.id);
+          return {
+            acao: "devolver",
+            a: pago,
+            motivo: a.status === "cancelado" ? "cancelado" : "prazo",
+          };
+        }
+        if (aviso.valorCentavos !== a.precoCentavos) {
+          this.banco
+            .prepare(
+              "UPDATE agendamentos SET pago = ?, revisao = ? WHERE id = ?",
+            )
+            .run(
+              aviso.valorCentavos,
+              `Pago ${formatarReais(aviso.valorCentavos)}, esperado ${formatarReais(a.precoCentavos)}`,
+              a.id,
+            );
+          return { acao: "nada" };
+        }
+        this.banco
+          .prepare(
+            "UPDATE agendamentos SET status = 'ativo', pago = ? WHERE id = ?",
+          )
+          .run(aviso.valorCentavos, a.id);
+        this.enfileirarConfirmacao({ ...pago, status: "ativo" }, agora);
+        return { acao: "confirmar" };
+      },
+    );
 
-    if (!dentroDoPrazo) {
-      // Pagou depois do prazo (ou de cancelar): a vaga já foi liberada.
-      this.banco
-        .prepare(
-          `UPDATE agendamentos SET pago = ?,
-             status = CASE WHEN status = 'aguardando' THEN 'expirado' ELSE status END
-           WHERE id = ?`,
-        )
-        .run(aviso.valorCentavos, a.id);
-      if ((await this.devolver(pago)) === "feita") {
-        const p = this.partes(pago);
-        this.enfileirar(
-          a,
-          a.whatsapp,
-          "pagamento-atrasado",
-          [p.negocio, p.valor],
-          agora,
-        );
-        await this.enviarSemFalhar();
-      }
+    if (depois.acao === "confirmar") {
+      await this.enviarSemFalhar();
       return;
     }
-
-    if (aviso.valorCentavos !== a.precoCentavos) {
-      this.banco
-        .prepare("UPDATE agendamentos SET pago = ?, revisao = ? WHERE id = ?")
-        .run(
-          aviso.valorCentavos,
-          `Pago ${formatarReais(aviso.valorCentavos)}, esperado ${formatarReais(a.precoCentavos)}`,
-          a.id,
-        );
+    if (depois.acao !== "devolver") {
       return;
     }
-
-    this.emTransacao(() => {
-      this.banco
-        .prepare(
-          "UPDATE agendamentos SET status = 'ativo', pago = ? WHERE id = ?",
-        )
-        .run(aviso.valorCentavos, a.id);
-      this.enfileirarConfirmacao({ ...pago, status: "ativo" }, agora);
-    });
+    const { a, motivo } = depois;
+    const resultado = await this.devolver(a);
+    const p = this.partes(a);
+    const tipo =
+      motivo === "cancelado"
+        ? resultado === "feita"
+          ? "pagamento-apos-cancelar"
+          : "pagamento-apos-cancelar-pendente"
+        : resultado === "feita"
+          ? "pagamento-atrasado"
+          : "pagamento-atrasado-pendente";
+    this.enfileirar(a, a.whatsapp, tipo, [p.negocio, p.valor], agora);
     await this.enviarSemFalhar();
   }
 
@@ -1088,6 +1230,11 @@ export class Agenda {
         valorCentavos: numero(l, "pago"),
       }));
     const avisos: string[] = [];
+    if (devolucoes.length > 0) {
+      avisos.push(
+        "Antes de devolver à mão, confira no Asaas se a devolução já não foi feita",
+      );
+    }
     if (this.barbeiro === null) {
       avisos.push("Cadastre o WhatsApp do barbeiro");
     }

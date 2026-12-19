@@ -27,7 +27,13 @@ export const MODELOS = {
   "cancelado-dono-devolucao-pendente":
     "Seu horário foi cancelado pelo estabelecimento: {{1}} na {{2}} em {{3}}. A devolução de {{4}} será feita pelo estabelecimento. Para remarcar, fale com {{5}} pelo WhatsApp.",
   "pagamento-atrasado":
-    "O prazo para pagar acabou e o horário na {{1}} foi liberado. Devolvemos {{2}} no seu Pix.",
+    "Recebemos seu Pix depois do prazo e o horário na {{1}} já tinha sido liberado. Devolvemos {{2}} no seu Pix.",
+  "pagamento-atrasado-pendente":
+    "Recebemos seu Pix depois do prazo e o horário na {{1}} já tinha sido liberado. A devolução de {{2}} será feita pelo estabelecimento.",
+  "pagamento-apos-cancelar":
+    "Recebemos seu Pix, mas essa reserva na {{1}} já tinha sido cancelada. Devolvemos {{2}} no seu Pix.",
+  "pagamento-apos-cancelar-pendente":
+    "Recebemos seu Pix, mas essa reserva na {{1}} já tinha sido cancelada. A devolução de {{2}} será feita pelo estabelecimento.",
   "barbeiro-novo":
     "Novo agendamento: {{1}}, {{2}}, {{3}}. Confira na sua agenda.",
   "barbeiro-novo-pago":

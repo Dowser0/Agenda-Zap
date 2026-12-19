@@ -63,8 +63,12 @@ export class CobradorAsaas implements Cobrador {
     );
   }
 
+  async cancelar(cobrancaId: string): Promise<void> {
+    await this.chamar("DELETE", `/payments/${encodeURIComponent(cobrancaId)}`);
+  }
+
   private async chamar(
-    metodo: "GET" | "POST",
+    metodo: "GET" | "POST" | "DELETE",
     caminho: string,
     corpo?: unknown,
   ): Promise<unknown> {
@@ -112,7 +116,7 @@ export function lerAvisoAsaas(corpo: unknown): AvisoDePagamento | null {
     return null;
   }
   const valor = (pagamento as Record<string, unknown>).value;
-  if (typeof valor !== "number" || !Number.isFinite(valor) || valor < 0) {
+  if (typeof valor !== "number" || !Number.isFinite(valor) || valor <= 0) {
     return null;
   }
   return { eventoId, cobrancaId, valorCentavos: Math.round(valor * 100) };

@@ -5,6 +5,7 @@ export type Linha = Record<string, SQLOutputValue>;
 export function abrirBanco(caminho: string): DatabaseSync {
   const banco = new DatabaseSync(caminho);
   banco.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS servicos (
@@ -69,6 +70,12 @@ function migrar(banco: DatabaseSync): void {
     banco.exec("PRAGMA foreign_keys = OFF");
     banco.exec("BEGIN IMMEDIATE");
     try {
+      // Relê dentro da transação: outro processo pode ter migrado agora.
+      const atual = banco.prepare("PRAGMA user_version").get();
+      if (atual !== undefined && numero(atual, "user_version") >= 2) {
+        banco.exec("COMMIT");
+        return;
+      }
       banco.exec(`
         ALTER TABLE servicos ADD COLUMN preco INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE mensagens ADD COLUMN parametros TEXT NOT NULL DEFAULT '[]';
