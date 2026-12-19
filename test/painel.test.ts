@@ -220,4 +220,53 @@ describe("Painel do dono e segurança", () => {
     expect(r.status).toBe(404);
     expect(await r.json()).toEqual({ erro: "Link inválido" });
   });
+
+  test("C01/C05/C07 — dono configura serviço, horário e bloqueio pelo painel", async () => {
+    const { app } = await cenarioHttp();
+    const semLogin = await app.request("/api/painel/servicos", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nome: "Barba", duracaoMinutos: 20 }),
+    });
+    expect(semLogin.status).toBe(401);
+
+    const cookie = await entrar(app);
+    const json = { "content-type": "application/json", cookie };
+    const novo = await app.request("/api/painel/servicos", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ nome: "Barba", duracaoMinutos: 20 }),
+    });
+    expect(novo.status).toBe(201);
+    const { id } = (await novo.json()) as { id: string };
+
+    const invalido = await app.request("/api/painel/servicos", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ nome: "Barba", duracaoMinutos: 0 }),
+    });
+    expect(invalido.status).toBe(400);
+
+    const horario = await app.request("/api/painel/funcionamento", {
+      method: "PUT",
+      headers: json,
+      body: JSON.stringify({ seg: { abre: "09:00", fecha: "10:00" } }),
+    });
+    expect(horario.status).toBe(200);
+    const bloqueio = await app.request("/api/painel/bloqueios", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ data: "2026-12-28" }),
+    });
+    expect(bloqueio.status).toBe(200);
+
+    const dia21 = (await (
+      await app.request(`/api/publico/horarios?servico=${id}&data=2026-12-21`)
+    ).json()) as { horarios: string[] };
+    expect(dia21.horarios).toEqual(["09:00", "09:30"]);
+    const dia28 = (await (
+      await app.request(`/api/publico/horarios?servico=${id}&data=2026-12-28`)
+    ).json()) as { situacao: string };
+    expect(dia28.situacao).toBe("bloqueado");
+  });
 });
