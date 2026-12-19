@@ -299,3 +299,49 @@ Escopo da versão 1 (escolhas feitas, podem mudar):
 - Quando: o cliente abre um dia no link
 - Espero: os horários aparecem corretos (mesmo resultado dos casos acima)
 - Tipo: extremo
+
+---
+
+## Casos acrescentados depois da revisão por segunda IA
+
+## C39 — Nome com quebra de linha ou link
+
+- Dado: o formulário de agendamento
+- Quando: o nome tem quebra de linha, caractere de controle ou um link (ex.: "http://golpe.com", "www.golpe.com", "acesse golpe.com")
+- Espero: não agenda e mostra "O nome não pode ter links nem quebras de linha" (evita usar o WhatsApp do negócio para mandar golpe a outras pessoas)
+- Tipo: erro
+
+## C40 — Tentativas de login limitadas
+
+- Dado: alguém errou a senha do painel 5 vezes em 15 minutos, do mesmo endereço
+- Quando: tenta de novo, mesmo com a senha certa
+- Espero: recebe "Muitas tentativas. Tente de novo em 15 minutos" e não entra
+- Tipo: erro
+
+## C41 — Link de cancelamento abre uma página de confirmação
+
+- Dado: o cliente recebeu o link de cancelamento no WhatsApp
+- Quando: abre o link
+- Espero: vê os dados do horário e um botão "Confirmar cancelamento"; só abrir o link não cancela nada (a pré-visualização do WhatsApp também abre links). Ao confirmar, cancela como no C30
+- Tipo: normal
+
+## C42 — Muitos agendamentos seguidos do mesmo endereço
+
+- Dado: 10 agendamentos feitos na última hora a partir do mesmo endereço
+- Quando: tenta o 11º
+- Espero: não agenda e mostra "Muitos agendamentos seguidos. Tente mais tarde"
+- Tipo: erro
+
+## C43 — Lembrete de 24h atrasado não sai junto com o de 2h
+
+- Dado: o sistema ficou fora do ar e voltou 1 hora antes do horário
+- Quando: processa as mensagens
+- Espero: o lembrete de 24h é descartado; sai só o de 2h
+- Tipo: extremo
+
+## C44 — Dono não cancela horário que já passou
+
+- Dado: um agendamento cujo horário já passou
+- Quando: o dono tenta cancelar
+- Espero: mostra "Esse horário já passou" e não manda mensagem ao cliente
+- Tipo: erro

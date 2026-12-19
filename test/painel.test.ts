@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { criarApp } from "../src/http.js";
 import { criarCenario, marcar, servico } from "./ajuda.js";
 
@@ -268,5 +268,122 @@ describe("Painel do dono e segurança", () => {
       await app.request(`/api/publico/horarios?servico=${id}&data=2026-12-28`)
     ).json()) as { situacao: string };
     expect(dia28.situacao).toBe("bloqueado");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("C36 — sessão expirada ou assinada com outro segredo não entra", async () => {
+    const { app, agenda } = await cenarioHttp();
+    const outroApp = criarApp(agenda, {
+      senhaDono: CONFIG.senhaDono,
+      segredoSessao: "z".repeat(32),
+    });
+    const cookieDeOutro = await entrar(outroApp);
+    const r = await app.request("/api/painel/agenda?data=2026-12-21", {
+      headers: { cookie: cookieDeOutro },
+    });
+    expect(r.status).toBe(401);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const cookie = await entrar(app);
+    vi.setSystemTime(Date.now() + 13 * 60 * 60 * 1000);
+    const expirado = await app.request("/api/painel/agenda?data=2026-12-21", {
+      headers: { cookie },
+    });
+    expect(expirado.status).toBe(401);
+  });
+
+  test("C40 — depois de 5 senhas erradas, nem a certa entra por 15 minutos", async () => {
+    const { app } = await cenarioHttp();
+    const tentar = (senha: string) =>
+      app.request("/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ senha }),
+      });
+    for (let i = 0; i < 5; i++) {
+      expect((await tentar("chute")).status).toBe(401);
+    }
+    const bloqueado = await tentar(CONFIG.senhaDono);
+    expect(bloqueado.status).toBe(429);
+    expect(await bloqueado.json()).toEqual({
+      erro: "Muitas tentativas. Tente de novo em 15 minutos",
+    });
+    expect(bloqueado.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("C41 — abrir o link do WhatsApp mostra a confirmação e não cancela", async () => {
+    const { app, agenda, carteiro } = await cenarioHttp();
+    const link =
+      /https:\/\/agenda\.exemplo\.com(\/cancelar\/[A-Za-z0-9_-]+)/.exec(
+        carteiro.enviadas[0]?.texto ?? "",
+      )?.[1];
+    if (link === undefined) {
+      expect.fail("mensagem sem link de cancelamento");
+    }
+    const pagina = await app.request(link);
+    expect(pagina.status).toBe(200);
+    const html = await pagina.text();
+    expect(html).toContain("Confirmar cancelamento");
+    expect(html).toContain("Corte");
+    expect(html).toContain("21/12/2026");
+    expect(html).toContain("15:00");
+    expect(agenda.agendaDoDia("2026-12-21").ativos).toHaveLength(1);
+
+    const confirmar = await app.request(link, { method: "POST" });
+    expect(confirmar.status).toBe(200);
+    expect(await confirmar.text()).toContain("Seu horário foi cancelado");
+    expect(agenda.agendaDoDia("2026-12-21").ativos).toHaveLength(0);
+
+    const deNovo = await app.request(link);
+    expect(await deNovo.text()).toContain("Este horário já foi cancelado");
+    expect(await (await app.request("/cancelar/inventado")).text()).toContain(
+      "Link inválido",
+    );
+  });
+
+  test("C41 — nome com caracteres de HTML não vira código na página", async () => {
+    const { app, agenda, carteiro } = await cenarioHttp();
+    const corte = agenda.listarServicos()[0]?.id ?? "";
+    await marcar(
+      agenda,
+      corte,
+      "2026-12-22",
+      "10:00",
+      "11955555555",
+      "<b>Zé</b>",
+    );
+    const link =
+      /\/cancelar\/[A-Za-z0-9_-]+/.exec(
+        carteiro.enviadas.at(-1)?.texto ?? "",
+      )?.[0] ?? "";
+    const html = await (await app.request(link)).text();
+    expect(html).not.toContain("<b>Zé</b>");
+  });
+
+  test("C42 — 11º agendamento na mesma hora, do mesmo endereço, é recusado", async () => {
+    const { app, corte } = await cenarioHttp();
+    const pedir = (i: number) =>
+      app.request("/api/publico/agendamentos", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          servicoId: corte,
+          data: "2026-12-23",
+          hora: `${String(9 + Math.floor(i / 2)).padStart(2, "0")}:${i % 2 === 0 ? "00" : "30"}`,
+          nome: "Cliente",
+          whatsapp: `1198${String(1000000 + i)}`,
+        }),
+      });
+    for (let i = 0; i < 10; i++) {
+      expect((await pedir(i)).status).toBe(201);
+    }
+    const r = await pedir(10);
+    expect(r.status).toBe(429);
+    expect(await r.json()).toEqual({
+      erro: "Muitos agendamentos seguidos. Tente mais tarde",
+    });
   });
 });

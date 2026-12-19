@@ -14,6 +14,9 @@ export class RelogioFalso implements Relogio {
   irPara(dataHora: string): void {
     this.atual = emSaoPaulo(dataHora);
   }
+  definir(instante: Date): void {
+    this.atual = instante;
+  }
 }
 
 export interface MensagemEnviada {
@@ -26,8 +29,11 @@ export class CarteiroFalso implements Carteiro {
   enviadas: MensagemEnviada[] = [];
   tentativas = 0;
   foraDoAr = false;
+  /** Chamado no meio de cada envio, para simular algo acontecendo ao mesmo tempo. */
+  aoEnviar: (() => void) | undefined;
   enviar(para: string, texto: string): Promise<void> {
     this.tentativas += 1;
+    this.aoEnviar?.();
     if (this.foraDoAr) {
       return Promise.reject(new Error("WhatsApp fora do ar"));
     }
@@ -54,11 +60,13 @@ export interface Cenario {
 
 export function criarCenario(opcoes?: {
   agora?: string;
+  agoraExato?: Date;
+  fuso?: string;
   banco?: string;
   funcionamento?: Funcionamento;
 }): Cenario {
   const relogio = new RelogioFalso(
-    emSaoPaulo(opcoes?.agora ?? "2026-12-19T08:00"),
+    opcoes?.agoraExato ?? emSaoPaulo(opcoes?.agora ?? "2026-12-19T08:00"),
   );
   const carteiro = new CarteiroFalso();
   const agenda = new Agenda({
@@ -69,6 +77,7 @@ export function criarCenario(opcoes?: {
       nome: "Barbearia do Zé",
       telefone: "+5511933334444",
       urlBase: "https://agenda.exemplo.com",
+      ...(opcoes?.fuso === undefined ? {} : { fuso: opcoes.fuso }),
     },
   });
   const funcionamento = agenda.definirFuncionamento(
