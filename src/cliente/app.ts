@@ -92,6 +92,9 @@ function dataCurta(data: string, semana?: string): string {
 
 class ErroDeConexao extends Error {}
 
+/** O servidor respondeu, mas com erro (ex.: sobrecarregado). */
+class ErroDoServidor extends Error {}
+
 export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
   const doc = raiz.ownerDocument;
 
@@ -114,6 +117,50 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     confirmacao: null as ConfirmacaoNaTela | null,
   };
 
+  /**
+   * A área de erro é sempre o mesmo elemento, para o leitor de tela anunciar
+   * cada erro uma vez.
+   */
+  const areaErro = doc.createElement("div");
+  areaErro.className = "erro";
+  areaErro.setAttribute("aria-live", "polite");
+
+  function travarEnvio(): void {
+    estado.enviando = true;
+  }
+
+  // ---------- Histórico (botão voltar do celular) ----------
+
+  const janela = doc.defaultView;
+  let passosNoHistorico = 0;
+
+  function avancarNoHistorico(): void {
+    if (janela !== null) {
+      janela.history.pushState({ agendaZap: true }, "");
+      passosNoHistorico++;
+    }
+  }
+
+  function aoTocarVoltar(): void {
+    if (janela !== null && passosNoHistorico > 0) {
+      janela.history.back(); // o "popstate" abaixo faz o resto
+    } else {
+      voltar();
+    }
+  }
+
+  janela?.addEventListener("popstate", () => {
+    if (passosNoHistorico === 0) {
+      return;
+    }
+    passosNoHistorico--;
+    if (estado.etapa === "sucesso") {
+      recomecar();
+    } else {
+      voltar();
+    }
+  });
+
   // ---------- Conversa com o servidor ----------
 
   async function pedir(
@@ -135,6 +182,14 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     return { status: resposta.status, corpo };
   }
 
+  /** Para buscas de dados: qualquer resposta de erro vira aviso na tela. */
+  function exigirOk(r: { status: number; corpo: unknown }): unknown {
+    if (r.status >= 400) {
+      throw new ErroDoServidor(mensagemDeErro(r.corpo));
+    }
+    return r.corpo;
+  }
+
   function mensagemDeErro(corpo: unknown): string {
     if (typeof corpo === "object" && corpo !== null && "erro" in corpo) {
       const erro = corpo.erro;
@@ -145,22 +200,34 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     return "Algo deu errado. Tente de novo.";
   }
 
-  /** Roda uma ação; se a conexão cair, mostra o aviso e guarda para refazer. */
-  function comConexao(acao: () => Promise<void>): void {
+  /**
+   * Roda uma ação; se a conexão cair ou o servidor der erro, mostra o aviso e
+   * guarda a ação para o botão "Tentar de novo". `antes` prepara a tela a cada
+   * nova tentativa (ex.: travar o botão de confirmar).
+   */
+  function comConexao(acao: () => Promise<void>, antes?: () => void): void {
     estado.tentarDeNovo = null;
     acao().catch((erro: unknown) => {
-      if (erro instanceof ErroDeConexao) {
-        estado.enviando = false;
-        estado.erro = SEM_CONEXAO;
-        estado.tentarDeNovo = () => {
-          estado.erro = "";
-          desenhar();
-          comConexao(acao);
-        };
+      estado.enviando = false;
+      estado.erro =
+        erro instanceof ErroDeConexao
+          ? SEM_CONEXAO
+          : erro instanceof ErroDoServidor
+            ? erro.message
+            : "Algo deu errado. Tente de novo.";
+      let usado = false;
+      estado.tentarDeNovo = () => {
+        if (usado) {
+          return;
+        }
+        usado = true;
+        estado.tentarDeNovo = null;
+        estado.erro = "";
+        antes?.();
         desenhar();
-        return;
-      }
-      throw erro;
+        comConexao(acao, antes);
+      };
+      desenhar();
     });
   }
 
@@ -169,11 +236,10 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
       pedir("/api/publico/negocio"),
       pedir("/api/publico/servicos"),
     ]);
-    const nome = (negocio.corpo as { nome?: unknown } | null)?.nome;
+    const nome = (exigirOk(negocio) as { nome?: unknown } | null)?.nome;
+    const lista = exigirOk(servicos);
     estado.negocio = typeof nome === "string" ? nome : "";
-    estado.servicos = Array.isArray(servicos.corpo)
-      ? (servicos.corpo as ServicoNaTela[])
-      : [];
+    estado.servicos = Array.isArray(lista) ? (lista as ServicoNaTela[]) : [];
     desenhar();
   }
 
@@ -185,7 +251,11 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     const r = await pedir(
       `/api/publico/dias?servico=${encodeURIComponent(servico.id)}`,
     );
-    estado.dias = Array.isArray(r.corpo) ? (r.corpo as DiaNaTela[]) : [];
+    const corpo = exigirOk(r);
+    if (estado.servico?.id !== servico.id) {
+      return; // a pessoa trocou de serviço enquanto esperava: resposta velha
+    }
+    estado.dias = Array.isArray(corpo) ? (corpo as DiaNaTela[]) : [];
     if (
       estado.data !== null &&
       !estado.dias.some((d) => d.data === estado.data && d.disponivel)
@@ -208,7 +278,11 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     const r = await pedir(
       `/api/publico/horarios?servico=${encodeURIComponent(servico.id)}&data=${encodeURIComponent(data)}`,
     );
-    const dia = r.corpo as {
+    const corpo = exigirOk(r);
+    if (estado.servico?.id !== servico.id || estado.data !== data) {
+      return; // a pessoa trocou de dia ou de serviço: resposta velha
+    }
+    const dia = corpo as {
       situacao?: string;
       horarios?: string[];
       aviso?: string;
@@ -242,6 +316,9 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
         whatsapp: digitos(estado.whatsapp),
       }),
     });
+    if (estado.etapa === "sucesso") {
+      return;
+    }
     estado.enviando = false;
     if (r.status === 201) {
       estado.confirmacao = r.corpo as ConfirmacaoNaTela;
@@ -274,6 +351,7 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     estado.servico = s;
     estado.erro = "";
     estado.etapa = "quando";
+    avancarNoHistorico();
     desenhar();
     comConexao(carregarDias);
   }
@@ -293,6 +371,7 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     estado.hora = hora;
     estado.erro = "";
     estado.etapa = "dados";
+    avancarNoHistorico();
     desenhar();
   }
 
@@ -376,23 +455,11 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     return barra;
   }
 
-  function areaDeErro(): HTMLElement {
-    const area = el("div", {
-      class: "erro",
-      role: "alert",
-      "aria-live": "polite",
-    });
-    area.textContent = estado.erro;
+  function botaoTentarDeNovo(): HTMLElement[] {
     const repetir = estado.tentarDeNovo;
-    if (repetir !== null) {
-      const container = el("div", {}, area);
-      container.append(
-        botao("Tentar de novo", repetir, { class: "principal" }),
-        el("p", {}),
-      );
-      return container;
-    }
-    return area;
+    return repetir === null
+      ? []
+      : [botao("Tentar de novo", repetir, { class: "principal tentar" })];
   }
 
   function telaServicos(): HTMLElement[] {
@@ -431,7 +498,7 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
 
   function telaQuando(): HTMLElement[] {
     const partes: HTMLElement[] = [
-      botao("← Voltar", voltar, { class: "voltar" }),
+      botao("← Voltar", aoTocarVoltar, { class: "voltar" }),
       el("h2", {}, `Quando? · ${estado.servico?.nome ?? ""}`),
     ];
     if (estado.dias === null) {
@@ -540,14 +607,18 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
         if (estado.enviando || confirmarBotao.disabled) {
           return;
         }
-        estado.enviando = true;
+        travarEnvio();
         estado.erro = "";
+        areaErro.textContent = "";
         confirmarBotao.disabled = true;
         confirmarBotao.textContent = "Agendando…";
-        comConexao(confirmar);
+        comConexao(confirmar, travarEnvio);
       },
       { class: "principal" },
     );
+    if (estado.enviando) {
+      confirmarBotao.textContent = "Agendando…";
+    }
     const atualizarBotao = () => {
       const pronto =
         estado.nome.trim().length > 0 &&
@@ -566,7 +637,7 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     atualizarBotao();
 
     return [
-      botao("← Voltar", voltar, { class: "voltar" }),
+      botao("← Voltar", aoTocarVoltar, { class: "voltar" }),
       el("h2", {}, "Seus dados"),
       el("section", { class: "cartao" }, resumo()),
       el(
@@ -586,7 +657,9 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
           "A confirmação e os lembretes chegam por aqui.",
         ),
       ),
+      areaErro,
       confirmarBotao,
+      ...botaoTentarDeNovo(),
     ];
   }
 
@@ -629,14 +702,38 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
     ];
   }
 
+  let etapaDesenhada: Etapa | null = null;
+
+  /** Como achar de novo, depois de redesenhar, o elemento que estava em foco. */
+  function chaveDoFoco(elemento: Element | null): string | null {
+    if (elemento === null || !raiz.contains(elemento)) {
+      return null;
+    }
+    for (const atributo of ["data-data", "data-hora", "data-servico", "id"]) {
+      const valor = elemento.getAttribute(atributo);
+      if (valor !== null && valor !== "") {
+        return `[${atributo}="${valor.replace(/["\\]/g, "\\$&")}"]`;
+      }
+    }
+    return null;
+  }
+
   function desenhar(): void {
     const foco = doc.activeElement;
     const focoEstavaDentro = foco !== null && raiz.contains(foco);
+    const chave = chaveDoFoco(foco);
+    const mudouDeEtapa = etapaDesenhada !== estado.etapa;
+    etapaDesenhada = estado.etapa;
+
+    areaErro.textContent = estado.erro;
     const conteudo: HTMLElement[] = [cabecalho()];
     if (estado.etapa !== "sucesso") {
       conteudo.push(progresso());
     }
-    conteudo.push(areaDeErro());
+    if (estado.etapa !== "dados") {
+      // No passo de dados, o erro fica junto do botão de confirmar.
+      conteudo.push(areaErro, ...botaoTentarDeNovo());
+    }
     switch (estado.etapa) {
       case "servico":
         conteudo.push(...telaServicos());
@@ -652,11 +749,20 @@ export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
         break;
     }
     raiz.replaceChildren(...conteudo);
-    if (focoEstavaDentro) {
-      // Mantém quem usa teclado no lugar certo depois de trocar a tela.
-      raiz.querySelector<HTMLElement>("h2")?.setAttribute("tabindex", "-1");
-      raiz.querySelector<HTMLElement>("h2")?.focus();
+
+    // Mantém quem usa teclado no lugar certo depois de redesenhar.
+    if (!focoEstavaDentro) {
+      return;
     }
+    const mesmo =
+      chave === null ? null : raiz.querySelector<HTMLElement>(chave);
+    if (!mudouDeEtapa && mesmo !== null) {
+      mesmo.focus();
+      return;
+    }
+    const titulo = raiz.querySelector<HTMLElement>("h2");
+    titulo?.setAttribute("tabindex", "-1");
+    titulo?.focus();
   }
 
   desenhar();

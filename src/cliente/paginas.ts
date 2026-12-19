@@ -90,12 +90,13 @@ export function paginaResultado(
   titulo: string,
   sucesso: boolean,
   subtitulo = "Cancelar horário",
+  mostrarLinkNovo = true,
 ): string {
   const icone = sucesso
     ? `<div class="sucesso-icone" aria-hidden="true">✓</div>`
     : "";
   return documento(
     titulo,
-    `<div class="pagina">${marca(negocio, subtitulo)}<section class="cartao">${icone}<h2>${escapar(titulo)}</h2></section>${subtitulo === "Cancelar horário" ? LINK_NOVO : ""}</div>`,
+    `<div class="pagina">${marca(negocio, subtitulo)}<section class="cartao">${icone}<h2>${escapar(titulo)}</h2></section>${mostrarLinkNovo ? LINK_NOVO : ""}</div>`,
   );
 }

@@ -1,6 +1,8 @@
 name: ci
 
 on:
+  # Roda em todo push (de qualquer branch), para a verificação existir antes
+  # de o código chegar à main.
   push:
   pull_request:
 

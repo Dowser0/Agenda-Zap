@@ -200,17 +200,28 @@ export class Agenda {
     return { situacao: "ok", horarios };
   }
 
-  /** Os próximos dias que podem ser agendados, de hoje até o limite. */
-  diasDisponiveis(servicoId: string): DiaDaFaixa[] {
+  /**
+   * Os próximos dias que podem ser agendados, de hoje até o limite. Devolve
+   * null se o serviço não existe.
+   */
+  diasDisponiveis(servicoId: string): DiaDaFaixa[] | null {
+    const servico = this.buscarServico(servicoId);
+    if (servico === null) {
+      return null;
+    }
     const { fuso, diasMaximos } = this.regras;
     const hoje = local(this.agora(), fuso).data;
     const dias: DiaDaFaixa[] = [];
     for (let i = 0; i <= diasMaximos; i++) {
       const data = somarDias(hoje, i, fuso);
+      const dia = this.diaAberto(data);
       dias.push({
         data,
         semana: diaDaSemana(data, fuso) ?? "seg",
-        disponivel: this.horariosDoDia(servicoId, data).situacao === "ok",
+        // Basta saber se há pelo menos um horário livre.
+        disponivel:
+          dia.situacao === "ok" &&
+          this.gradeDoDia(servico, data, dia, true, 1).length > 0,
       });
     }
     return dias;
@@ -268,6 +279,8 @@ export class Agenda {
     data: string,
     expediente: { abre: number; fecha: number },
     descontarOcupados: boolean,
+    /** Para de procurar depois de achar esta quantidade de horários. */
+    limite = Number.POSITIVE_INFINITY,
   ): string[] {
     const { fuso, antecedencia } = this.regras;
     const maisCedo = this.agora() + antecedencia;
@@ -295,6 +308,9 @@ export class Agenda {
         continue;
       }
       horarios.push(paraHora(minuto));
+      if (horarios.length >= limite) {
+        break;
+      }
     }
     return horarios;
   }

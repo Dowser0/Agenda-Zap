@@ -6,6 +6,8 @@ export const ESTILO = `
   --texto: #1d1b18;
   --suave: #5f5a52;
   --linha: #e6e0d6;
+  /* Bordas de botões e campos: contraste de pelo menos 3:1 com o branco. */
+  --borda: #8d867a;
   --destaque: #0f5b49;
   --destaque-forte: #0a4537;
   --destaque-claro: #e3efe9;
@@ -64,7 +66,7 @@ button, .botao {
   font: inherit;
   min-height: 48px;
   border-radius: 14px;
-  border: 1px solid var(--linha);
+  border: 1px solid var(--borda);
   background: var(--cartao);
   color: var(--texto);
   padding: 10px 16px;
@@ -83,6 +85,7 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   outline-offset: 2px;
 }
 button:disabled { cursor: not-allowed; opacity: 0.45; }
+.dia:disabled { border-color: var(--linha); }
 .principal {
   width: 100%;
   background: var(--destaque);
@@ -142,7 +145,7 @@ input {
   font: inherit;
   min-height: 48px;
   width: 100%;
-  border: 1px solid var(--linha);
+  border: 1px solid var(--borda);
   border-radius: 12px;
   padding: 10px 14px;
   background: #fff;
@@ -170,7 +173,14 @@ input {
   font-size: 28px;
   margin-bottom: 12px;
 }
-.link { color: var(--destaque); font-weight: 600; }
+.link {
+  color: var(--destaque);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.tentar { margin-top: 10px; }
 .carregando { color: var(--suave); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 `;

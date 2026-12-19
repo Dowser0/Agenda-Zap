@@ -117,6 +117,7 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
   const app = new Hono();
   const loginsErrados = new LimiteDeTaxa(5, 15 * MINUTO);
   const agendamentosPorEndereco = new LimiteDeTaxa(10, 60 * MINUTO);
+  const consultasDeDias = new LimiteDeTaxa(120, MINUTO);
 
   async function logado(c: Context): Promise<boolean> {
     const valor = await getSignedCookie(c, config.segredoSessao, COOKIE);
@@ -210,9 +211,20 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
     c.json({ nome: agenda.nomeDoNegocio }),
   );
 
-  app.get("/api/publico/dias", (c) =>
-    c.json(agenda.diasDisponiveis(c.req.query("servico") ?? "")),
-  );
+  app.get("/api/publico/dias", (c) => {
+    const endereco = enderecoDe(c);
+    if (consultasDeDias.estourou(endereco)) {
+      return c.json(
+        { erro: "Muitas consultas seguidas. Tente mais tarde" },
+        429,
+      );
+    }
+    consultasDeDias.registrar(endereco);
+    const dias = agenda.diasDisponiveis(c.req.query("servico") ?? "");
+    return dias === null
+      ? c.json({ erro: "Serviço não encontrado" }, 404)
+      : c.json(dias);
+  });
 
   // ---------- Login ----------
 
@@ -223,6 +235,7 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
         "Entre com a senha do painel",
         false,
         "Painel do estabelecimento",
+        false,
       ),
     ),
   );
@@ -286,6 +299,7 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
         "Painel",
         false,
         "Painel do estabelecimento",
+        false,
       ),
     ),
   );
