@@ -74,6 +74,22 @@ describe("C52 — celular primeiro", () => {
     await pagina.waitForSelector("input");
     await semRolagemLateral(pagina);
     expect(await botoesPequenos(pagina)).toEqual([]);
+
+    await pagina.type("#campo-nome", "Maria Aparecida dos Santos Oliveira");
+    await pagina.type("#campo-whatsapp", "11912345678");
+    await pagina.click(".principal");
+    await pagina.waitForSelector("a.link");
+    await semRolagemLateral(pagina);
+    expect(await botoesPequenos(pagina)).toEqual([]);
+
+    const link = await pagina.$eval(
+      "a.link",
+      (a) => a.getAttribute("href") ?? "",
+    );
+    await pagina.goto(link.replace("https://agenda.exemplo.com", endereco));
+    await pagina.waitForSelector("form button");
+    await semRolagemLateral(pagina);
+    expect(await botoesPequenos(pagina)).toEqual([]);
     await pagina.close();
   });
 

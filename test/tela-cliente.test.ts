@@ -223,9 +223,35 @@ describe("Telas do cliente", () => {
     expect(depois).toContain("Seu horário foi cancelado");
     expect(depois).toContain('href="/"');
     expect(estilo(depois)).toBe(estilo(inicial));
+    const deNovo = await (await app.request(caminho)).text();
+    expect(deNovo).toContain("Este horário já foi cancelado");
+    expect(estilo(deNovo)).toBe(estilo(inicial));
     const invalido = await (await app.request("/cancelar/inventado")).text();
     expect(invalido).toContain("Link inválido");
     expect(estilo(invalido)).toBe(estilo(inicial));
+  });
+
+  test("C51 — menos de 2h: aviso no mesmo visual", async () => {
+    const cenario = criarCenario();
+    const corte = servico(cenario.agenda, "Corte", 30);
+    const r = await cenario.agenda.agendar({
+      servicoId: corte,
+      data: "2026-12-19",
+      hora: "09:30",
+      nome: "João",
+      whatsapp: "11912345678",
+    });
+    if (!r.ok) {
+      expect.fail(r.erro);
+    }
+    const app = criarApp(cenario.agenda, CONFIG_HTTP);
+    const html = await (
+      await app.request(`/cancelar/${codigoDoLink(r.valor.linkCancelar)}`, {
+        method: "POST",
+      })
+    ).text();
+    expect(html).toContain("fale direto com o estabelecimento");
+    expect(html).toContain('class="cartao"');
   });
 
   test("C53 — campos com rótulo, erros anunciados, dias como botões", async () => {

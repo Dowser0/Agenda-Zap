@@ -16,7 +16,13 @@ export interface Tela extends Cenario {
   semConexao: { ativo: boolean };
 }
 
-export function abrirTela(opcoes?: { servicos?: [string, number][] }): Tela {
+export function abrirTela(opcoes?: {
+  servicos?: [string, number][];
+  /** Atraso (ms) para responder cada endereço, para simular servidor lento. */
+  atraso?: (url: string) => number;
+  /** Status falso para certos endereços (ex.: 503). */
+  falhar?: (url: string) => number | null;
+}): Tela {
   const cenario = criarCenario();
   const ids = (opcoes?.servicos ?? [["Corte", 30]]).map(([nome, min]) =>
     servico(cenario.agenda, nome, min),
@@ -40,6 +46,16 @@ export function abrirTela(opcoes?: { servicos?: [string, number][] }): Tela {
         : entrada instanceof URL
           ? entrada.href
           : entrada.url;
+    const espera = opcoes?.atraso?.(url) ?? 0;
+    if (espera > 0) {
+      await new Promise((r) => setTimeout(r, espera));
+    }
+    const status = opcoes?.falhar?.(url) ?? null;
+    if (status !== null) {
+      return new Response(JSON.stringify({ erro: "Servidor ocupado" }), {
+        status,
+      });
+    }
     return app.request(url, init);
   }) as typeof fetch;
   iniciarApp(raiz, buscar);

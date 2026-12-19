@@ -363,7 +363,7 @@ Visual: moderno e elegante, limpo, cantos arredondados, uma cor de destaque, pen
 
 - Dado: um serviço escolhido
 - Quando: a tela de dias aparece
-- Espero: uma faixa com os próximos 30 dias (dia da semana e número); dias sem nenhum horário (fechado, bloqueado ou lotado) aparecem apagados e não dá para clicar
+- Espero: uma faixa com hoje e os próximos 30 dias (dia da semana e número); dias sem nenhum horário (fechado, bloqueado ou lotado) aparecem apagados e não dá para clicar
 - Tipo: normal
 
 ## C47 — Escolher o horário
@@ -435,3 +435,40 @@ Visual: moderno e elegante, limpo, cantos arredondados, uma cor de destaque, pen
 - Quando: o cliente toca em "Voltar"
 - Espero: volta um passo mantendo o que já tinha escolhido
 - Tipo: normal
+
+## Casos acrescentados depois da segunda revisão
+
+## C57 — Respostas fora de ordem
+
+- Dado: o servidor está lento
+- Quando: o cliente toca na segunda e, logo depois, na terça (ou troca de serviço)
+- Espero: aparecem os horários da terça, nunca os da segunda, mesmo que a resposta da segunda chegue por último
+- Tipo: extremo
+
+## C58 — "Tentar de novo" tocado duas vezes
+
+- Dado: a conexão caiu ao confirmar
+- Quando: o cliente toca duas vezes em "Tentar de novo"
+- Espero: o agendamento é enviado uma vez só e aparece a tela de sucesso
+- Tipo: extremo
+
+## C59 — Botão voltar do celular
+
+- Dado: qualquer passo depois do primeiro
+- Quando: o cliente usa o voltar do celular ou do navegador
+- Espero: volta um passo dentro da página, como o botão "Voltar", sem sair do site
+- Tipo: normal
+
+## C60 — Foco do teclado no lugar certo
+
+- Dado: alguém usando só o teclado
+- Quando: escolhe um dia, ou os horários terminam de carregar
+- Espero: o foco continua no dia escolhido (não volta para o título); ao mudar de passo, o foco vai para o título do passo novo
+- Tipo: extremo
+
+## C61 — Erro do servidor não parece lista vazia
+
+- Dado: o servidor responde com erro (ex.: sobrecarregado)
+- Quando: a página busca serviços, dias ou horários
+- Espero: aparece a mensagem de erro com "Tentar de novo", e não "Nenhum serviço disponível"
+- Tipo: erro
