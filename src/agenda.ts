@@ -17,7 +17,11 @@ import {
 import type {
   AgendaDoDia,
   AgendamentoNoPainel,
+  AvisoDePagamento,
   Carteiro,
+  Cobrador,
+  Pendencias,
+  ReservaNaTela,
   ConfigNegocio,
   Confirmacao,
   DiaDaFaixa,
@@ -42,6 +46,8 @@ export interface DependenciasAgenda {
   relogio: Relogio;
   carteiro: Carteiro;
   negocio: ConfigNegocio;
+  /** Quem gera o Pix. Sem ele, serviços com preço não podem ser agendados. */
+  cobrador?: Cobrador;
 }
 
 const MINUTO = 60_000;
@@ -113,7 +119,11 @@ export class Agenda {
 
   // ---------- Configuração ----------
 
-  cadastrarServico(nome: string, duracaoMinutos: number): Resultado<Servico> {
+  cadastrarServico(
+    nome: string,
+    duracaoMinutos: number,
+    _precoReais?: number,
+  ): Resultado<Servico> {
     const nomeOk = validarNomeServico(nome);
     if (!nomeOk.ok) {
       return falha(nomeOk.erro);
@@ -411,6 +421,8 @@ export class Agenda {
       data: pedido.data,
       hora: pedido.hora,
       linkCancelar: this.linkCancelar(gravado.valor.codigo),
+      situacao: "confirmado",
+      codigo: gravado.valor.codigo,
     });
   }
 
@@ -480,7 +492,11 @@ export class Agenda {
         .run(id);
       const tentativas = numero(msg, "tentativas") + 1;
       try {
-        await this.carteiro.enviar(texto(msg, "para"), texto(msg, "texto"));
+        await this.carteiro.enviar(texto(msg, "para"), {
+          tipo,
+          texto: texto(msg, "texto"),
+          parametros: [],
+        });
         this.banco
           .prepare(
             "UPDATE mensagens SET status = 'enviada', tentativas = ? WHERE id = ?",
@@ -665,6 +681,18 @@ export class Agenda {
     };
   }
 
+  registrarPagamento(_aviso: AvisoDePagamento): Promise<void> {
+    throw new Error("não implementado");
+  }
+
+  situacaoDaReserva(_codigo: string): Resultado<ReservaNaTela> {
+    throw new Error("não implementado");
+  }
+
+  pendencias(): Pendencias {
+    throw new Error("não implementado");
+  }
+
   fechar(): void {
     this.banco.close();
   }
@@ -710,6 +738,7 @@ function paraServico(linha: Linha): Servico {
     id: texto(linha, "id"),
     nome,
     duracaoMinutos: duracao,
+    precoCentavos: 0,
     rotulo: `${nome} — ${String(duracao)} min`,
   };
 }

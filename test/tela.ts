@@ -1,7 +1,7 @@
 import { Window } from "happy-dom";
 import { iniciarApp } from "../src/cliente/app.js";
 import { criarApp } from "../src/http.js";
-import { criarCenario, servico, type Cenario } from "./ajuda.js";
+import { criarCenario, type Cenario } from "./ajuda.js";
 
 export const CONFIG_HTTP = {
   senhaDono: "senha-do-ze",
@@ -17,17 +17,27 @@ export interface Tela extends Cenario {
 }
 
 export function abrirTela(opcoes?: {
-  servicos?: [string, number][];
+  servicos?: ([string, number] | [string, number, number])[];
+  modoTeste?: boolean;
   /** Atraso (ms) para responder cada endereço, para simular servidor lento. */
   atraso?: (url: string) => number;
   /** Status falso para certos endereços (ex.: 503). */
   falhar?: (url: string) => number | null;
 }): Tela {
   const cenario = criarCenario();
-  const ids = (opcoes?.servicos ?? [["Corte", 30]]).map(([nome, min]) =>
-    servico(cenario.agenda, nome, min),
+  const ids = (opcoes?.servicos ?? [["Corte", 30]]).map(
+    ([nome, min, preco]) => {
+      const r = cenario.agenda.cadastrarServico(nome, min, preco);
+      if (!r.ok) {
+        throw new Error(r.erro);
+      }
+      return r.valor.id;
+    },
   );
-  const app = criarApp(cenario.agenda, CONFIG_HTTP);
+  const app = criarApp(cenario.agenda, {
+    ...CONFIG_HTTP,
+    modoTeste: opcoes?.modoTeste ?? false,
+  });
   const janela = new Window({ url: "http://localhost:3000/" });
   janela.document.body.innerHTML = '<main id="app"></main>';
   const raiz = janela.document.getElementById("app") as unknown as HTMLElement;
@@ -58,7 +68,7 @@ export function abrirTela(opcoes?: {
     }
     return app.request(url, init);
   }) as typeof fetch;
-  iniciarApp(raiz, buscar);
+  iniciarApp(raiz, buscar, { intervaloMs: 10 });
   return { ...cenario, raiz, janela, corte: ids[0] ?? "", semConexao };
 }
 

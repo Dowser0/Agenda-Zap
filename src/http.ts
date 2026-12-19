@@ -17,6 +17,10 @@ export interface ConfigHttp {
   senhaDono: string;
   /** Segredo para assinar o cookie de sessão. Pelo menos 32 caracteres. */
   segredoSessao: string;
+  /** Token que o Asaas manda no header asaas-access-token dos avisos. */
+  tokenWebhook?: string;
+  /** Liga o botão "Simular pagamento" (só para testar, sem Pix de verdade). */
+  modoTeste?: boolean;
 }
 
 const COOKIE = "sessao";

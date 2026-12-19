@@ -95,7 +95,11 @@ class ErroDeConexao extends Error {}
 /** O servidor respondeu, mas com erro (ex.: sobrecarregado). */
 class ErroDoServidor extends Error {}
 
-export function iniciarApp(raiz: HTMLElement, buscar: typeof fetch): void {
+export function iniciarApp(
+  raiz: HTMLElement,
+  buscar: typeof fetch,
+  _opcoes?: { intervaloMs?: number },
+): void {
   const doc = raiz.ownerDocument;
 
   const estado = {

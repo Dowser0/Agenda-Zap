@@ -472,3 +472,143 @@ Visual: moderno e elegante, limpo, cantos arredondados, uma cor de destaque, pen
 - Quando: a página busca serviços, dias ou horários
 - Espero: aparece a mensagem de erro com "Tentar de novo", e não "Nenhum serviço disponível"
 - Tipo: erro
+
+---
+
+## Pagamento por Pix e WhatsApp de verdade
+
+Escolhas aprovadas: pagamento do **valor total** por **Pix**, vaga reservada por **15 minutos** esperando o pagamento, devolução automática quando o cliente cancela com 2h ou mais.
+
+## Preço
+
+## C62 — Dono define o preço do serviço
+
+- Dado: o painel do dono
+- Quando: cadastra "Corte" por R$ 45,00
+- Espero: o preço é salvo; preço 0, negativo, com mais de 2 casas decimais ou acima de R$ 10.000,00 é recusado com "Preço deve ser entre R$ 1,00 e R$ 10.000,00"
+- Tipo: normal
+
+## C63 — Cliente vê o preço
+
+- Dado: serviços com preço
+- Quando: o cliente abre o link
+- Espero: os cartões mostram "Corte · 30 min · R$ 45,00" e o resumo antes de confirmar mostra o valor
+- Tipo: normal
+
+## Reserva e pagamento
+
+## C64 — Confirmar gera o Pix e reserva a vaga
+
+- Dado: dados preenchidos
+- Quando: o cliente toca em "Ir para o pagamento"
+- Espero: o horário fica "aguardando pagamento" e some para os outros clientes; aparecem o QR Code Pix, o código "copia e cola" com botão de copiar, o valor e o tempo restante (15:00)
+- Tipo: normal
+
+## C65 — Pix pago confirma a vaga
+
+- Dado: um agendamento aguardando pagamento
+- Quando: o serviço de Pix avisa que o pagamento foi recebido
+- Espero: o agendamento vira "confirmado"; o cliente recebe a confirmação no WhatsApp; o barbeiro recebe "Novo agendamento: João, Corte, seg 21/12 às 10:00, pago R$ 45,00"
+- Tipo: normal
+
+## C66 — Prazo de pagamento acaba
+
+- Dado: um agendamento aguardando pagamento há 15 minutos
+- Quando: o prazo acaba
+- Espero: a reserva é cancelada, o horário volta a ficar livre, a tela mostra "O prazo para pagar acabou" e nenhuma confirmação é enviada; se o Pix chegar depois, o valor é devolvido automaticamente
+- Tipo: extremo
+
+## C67 — Aviso de pagamento falso ou repetido
+
+- Dado: o endereço que recebe os avisos do serviço de Pix
+- Quando: chega um aviso sem o código secreto, ou o mesmo aviso duas vezes
+- Espero: o falso é recusado e nada muda; o repetido confirma uma vez só, sem mensagens duplicadas
+- Tipo: erro
+
+## C68 — Valor pago diferente
+
+- Dado: cobrança de R$ 45,00
+- Quando: o aviso diz que foi pago outro valor
+- Espero: não confirma automaticamente; aparece no painel para o dono resolver
+- Tipo: erro
+
+## C69 — Tela atualiza sozinha
+
+- Dado: o cliente na tela do Pix
+- Quando: o pagamento cai
+- Espero: em poucos segundos a tela muda para "Pagamento recebido! Horário confirmado", sem recarregar
+- Tipo: normal
+
+## C70 — Serviço de Pix fora do ar
+
+- Dado: o serviço de Pix não responde
+- Quando: o cliente toca em "Ir para o pagamento"
+- Espero: nada é reservado; aparece "Não foi possível gerar o Pix. Tente de novo." e os dados continuam preenchidos
+- Tipo: erro
+
+## C71 — Lembretes só para quem pagou
+
+- Dado: um agendamento aguardando pagamento
+- Quando: chega a hora de um lembrete
+- Espero: nenhum lembrete sai; eles só valem para agendamentos confirmados
+- Tipo: extremo
+
+## C72 — Limite por número conta as reservas
+
+- Dado: um número com 3 horários entre confirmados e aguardando pagamento
+- Quando: tenta um quarto
+- Espero: recusado como no C22
+- Tipo: extremo
+
+## Cancelamento com dinheiro de volta
+
+## C73 — Cliente cancela com 2h ou mais
+
+- Dado: um agendamento pago
+- Quando: o cliente cancela pelo link com 2h ou mais de antecedência
+- Espero: o Pix é devolvido automaticamente; o cliente recebe "Cancelado. Devolvemos R$ 45,00 no seu Pix"; o barbeiro recebe "Cancelado: João, Corte, seg 21/12 às 10:00"
+- Tipo: normal
+
+## C74 — Dono cancela
+
+- Dado: um agendamento pago
+- Quando: o dono cancela
+- Espero: devolve sempre o valor inteiro e avisa o cliente
+- Tipo: normal
+
+## C75 — Devolução falha
+
+- Dado: o serviço de Pix recusa a devolução
+- Quando: um cancelamento tenta devolver
+- Espero: o agendamento fica cancelado mesmo assim, e a devolução aparece no painel como "pendente" para o dono resolver
+- Tipo: erro
+
+## WhatsApp de verdade
+
+## C76 — Número do barbeiro
+
+- Dado: o número do barbeiro configurado
+- Quando: um agendamento é confirmado ou cancelado
+- Espero: o barbeiro recebe a mensagem; sem número configurado, só o cliente recebe e o painel avisa "Cadastre o WhatsApp do barbeiro"
+- Tipo: normal
+
+## C77 — Mensagens aprovadas pela Meta
+
+- Dado: o WhatsApp oficial configurado
+- Quando: o sistema manda confirmação, lembrete ou cancelamento
+- Espero: usa o modelo de mensagem aprovado de cada tipo, com nome, serviço, data, hora e link; se a Meta recusar, a falha aparece no painel e é tentada de novo como no C27
+- Tipo: normal
+
+## C78 — Modo de teste sem contas
+
+- Dado: nenhuma chave configurada
+- Quando: alguém usa o sistema no computador
+- Espero: tudo funciona com Pix simulado (um botão "Simular pagamento" só aparece nesse modo) e mensagens só no log
+- Tipo: normal
+
+## C79 — Chaves protegidas
+
+- Dado: chaves do WhatsApp e do Pix configuradas
+- Quando: o sistema roda ou registra erros
+- Espero: as chaves nunca aparecem no código, no GitHub, nas páginas nem nos logs
+- Tipo: erro
