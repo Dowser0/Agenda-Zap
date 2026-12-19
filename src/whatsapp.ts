@@ -10,19 +10,18 @@ export interface ConfigWhatsApp {
 }
 
 /**
- * Envia mensagens pela WhatsApp Cloud API.
- *
- * Atenção: fora da janela de 24 horas após o cliente escrever, a Meta só
- * aceita mensagens de modelo (template) aprovado. Lembretes vão precisar de
- * modelos aprovados antes de ir para produção.
+ * Envia mensagens pela WhatsApp Cloud API usando modelos (templates)
+ * aprovados pela Meta. Cada tipo de mensagem vira o modelo
+ * "agenda_<tipo>" (hífen vira sublinhado); a lista está em
+ * MODELOS-WHATSAPP.md.
  */
 export class CarteiroWhatsApp implements Carteiro {
   constructor(private readonly config: ConfigWhatsApp) {}
 
   async enviar(para: string, mensagem: MensagemWhatsApp): Promise<void> {
-    const texto = mensagem.texto;
     const versao = this.config.versaoApi ?? "v23.0";
-    const resposta = await fetch(
+    const buscar = this.config.buscar ?? fetch;
+    const resposta = await buscar(
       `https://graph.facebook.com/${versao}/${encodeURIComponent(this.config.idDoNumero)}/messages`,
       {
         method: "POST",
@@ -33,8 +32,20 @@ export class CarteiroWhatsApp implements Carteiro {
         body: JSON.stringify({
           messaging_product: "whatsapp",
           to: para.replace(/^\+/, ""),
-          type: "text",
-          text: { body: texto },
+          type: "template",
+          template: {
+            name: `agenda_${mensagem.tipo.replaceAll("-", "_")}`,
+            language: { code: "pt_BR" },
+            components: [
+              {
+                type: "body",
+                parameters: mensagem.parametros.map((text) => ({
+                  type: "text",
+                  text,
+                })),
+              },
+            ],
+          },
         }),
         signal: AbortSignal.timeout(15_000),
       },

@@ -10,6 +10,7 @@ import {
   paginaJaCancelado,
   paginaResultado,
 } from "./cliente/paginas.js";
+import { lerAvisoAsaas } from "./asaas.js";
 import { LimiteDeTaxa } from "./limite.js";
 import type { DiaSemana, Funcionamento, PedidoAgendamento } from "./tipos.js";
 
@@ -136,12 +137,15 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
 
   app.get("/api/publico/servicos", (c) =>
     c.json(
-      agenda.listarServicos().map(({ id, nome, duracaoMinutos, rotulo }) => ({
-        id,
-        nome,
-        duracaoMinutos,
-        rotulo,
-      })),
+      agenda
+        .listarServicos()
+        .map(({ id, nome, duracaoMinutos, rotulo, precoCentavos }) => ({
+          id,
+          nome,
+          duracaoMinutos,
+          rotulo,
+          precoCentavos,
+        })),
     ),
   );
 
@@ -212,8 +216,53 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
   app.get("/", (c) => c.html(paginaAgendamento(agenda.nomeDoNegocio)));
 
   app.get("/api/publico/negocio", (c) =>
-    c.json({ nome: agenda.nomeDoNegocio }),
+    c.json({
+      nome: agenda.nomeDoNegocio,
+      modoTeste: config.modoTeste ?? false,
+    }),
   );
+
+  // ---------- Pagamento ----------
+
+  app.get("/api/publico/reservas/:codigo", (c) => {
+    const r = agenda.situacaoDaReserva(c.req.param("codigo"));
+    return r.ok ? c.json(r.valor) : c.json({ erro: r.erro }, 404);
+  });
+
+  // Avisos do Asaas. Sem token configurado, o endereço nem existe.
+  const tokenWebhook = config.tokenWebhook;
+  if (tokenWebhook !== undefined) {
+    app.post("/api/pagamentos/asaas", async (c) => {
+      const recebido = c.req.header("asaas-access-token");
+      if (recebido === undefined || !senhaConfere(recebido, tokenWebhook)) {
+        return c.json({ erro: "Não autorizado" }, 401);
+      }
+      const aviso = lerAvisoAsaas(await lerJson(c));
+      if (aviso !== null) {
+        await agenda.registrarPagamento(aviso);
+      }
+      // O Asaas reenvia avisos que não recebem 200; repetidos são ignorados.
+      return c.json({ ok: true });
+    });
+  }
+
+  // Só no modo de teste: finge que o Pix da reserva foi pago.
+  if (config.modoTeste === true) {
+    app.post("/api/teste/pagar/:codigo", async (c) => {
+      const codigo = c.req.param("codigo");
+      const cobrancaId = agenda.cobrancaDaReserva(codigo);
+      const reserva = agenda.situacaoDaReserva(codigo);
+      if (cobrancaId === null || !reserva.ok) {
+        return c.json({ erro: "Reserva não encontrada" }, 404);
+      }
+      await agenda.registrarPagamento({
+        eventoId: `simulado-${cobrancaId}`,
+        cobrancaId,
+        valorCentavos: reserva.valor.valorCentavos,
+      });
+      return c.json({ ok: true });
+    });
+  }
 
   app.get("/api/publico/dias", (c) => {
     const endereco = enderecoDe(c);
@@ -317,11 +366,15 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
     if (!eObjeto(corpo)) {
       return c.json({ erro: "Pedido inválido" }, 400);
     }
-    const { nome, duracaoMinutos } = corpo;
-    if (typeof nome !== "string" || typeof duracaoMinutos !== "number") {
+    const { nome, duracaoMinutos, precoReais } = corpo;
+    if (
+      typeof nome !== "string" ||
+      typeof duracaoMinutos !== "number" ||
+      (precoReais !== undefined && typeof precoReais !== "number")
+    ) {
       return c.json({ erro: "Pedido inválido" }, 400);
     }
-    const r = agenda.cadastrarServico(nome, duracaoMinutos);
+    const r = agenda.cadastrarServico(nome, duracaoMinutos, precoReais);
     return r.ok ? c.json(r.valor, 201) : c.json({ erro: r.erro }, 400);
   });
 
@@ -345,6 +398,8 @@ export function criarApp(agenda: Agenda, config: ConfigHttp): Hono {
   });
 
   app.get("/api/painel/falhas", (c) => c.json(agenda.mensagensComFalha()));
+
+  app.get("/api/painel/pendencias", (c) => c.json(agenda.pendencias()));
 
   app.post("/api/painel/agendamentos/:id/cancelar", async (c) => {
     const r = await agenda.cancelarPeloDono(c.req.param("id"));
