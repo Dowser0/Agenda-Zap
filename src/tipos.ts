@@ -40,7 +40,12 @@ export interface Carteiro {
 export type DiaNoLink =
   | { situacao: "ok"; horarios: string[] }
   | {
-      situacao: "fechado" | "bloqueado" | "fora-do-limite" | "lotado";
+      situacao:
+        | "fechado"
+        | "bloqueado"
+        | "fora-do-limite"
+        | "lotado"
+        | "servico-inexistente";
       aviso: string;
     };
 

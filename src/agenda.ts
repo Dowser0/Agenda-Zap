@@ -1,16 +1,38 @@
-import type { Resultado } from "./resultado.js";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { abrirBanco, numero, texto, type Linha } from "./banco.js";
+import { falha, sucesso, type Resultado } from "./resultado.js";
+import {
+  dataValida,
+  diaDaSemana,
+  diasEntre,
+  horaValida,
+  inicioDoDiaSeguinte,
+  instante,
+  local,
+  paraHora,
+  paraMinutos,
+} from "./tempo.js";
 import type {
   AgendaDoDia,
+  AgendamentoNoPainel,
   Carteiro,
   ConfigNegocio,
   Confirmacao,
   DiaNoLink,
+  DiaSemana,
   Funcionamento,
   MensagemComFalha,
   PedidoAgendamento,
   Relogio,
   Servico,
 } from "./tipos.js";
+import {
+  normalizarWhatsApp,
+  validarDuracao,
+  validarNomeCliente,
+  validarNomeServico,
+} from "./validacao.js";
 
 export interface DependenciasAgenda {
   /** Caminho do arquivo SQLite, ou ":memory:". */
@@ -20,56 +42,576 @@ export interface DependenciasAgenda {
   negocio: ConfigNegocio;
 }
 
+const MINUTO = 60_000;
+const HORA = 60 * MINUTO;
+/** Os horários oferecidos começam de 30 em 30 minutos a partir da abertura. */
+const INTERVALO_DA_GRADE = 30;
+const MAX_TENTATIVAS = 3;
+const ESPERA_ENTRE_TENTATIVAS = 5 * MINUTO;
+const LEMBRETES = [
+  { tipo: "lembrete-24h", antes: 24 * HORA },
+  { tipo: "lembrete-2h", antes: 2 * HORA },
+] as const;
+const CODIGO_VALIDO = /^[A-Za-z0-9_-]{20,100}$/;
+
+const AVISO_FECHADO = "Fechado neste dia";
+const ERRO_OCUPADO = "Esse horário acabou de ser ocupado, escolha outro";
+const ERRO_INDISPONIVEL = "Esse horário não está mais disponível";
+const ERRO_JA_CANCELADO = "Este horário já foi cancelado";
+
+interface Agendamento {
+  id: string;
+  servico: string;
+  inicio: number;
+  nome: string;
+  whatsapp: string;
+  codigo: string;
+  status: "ativo" | "cancelado";
+}
+
+interface Regras {
+  fuso: string;
+  diasMaximos: number;
+  antecedencia: number;
+  maxPorNumero: number;
+  limiteCancelamento: number;
+}
+
 export class Agenda {
-  constructor(_deps: DependenciasAgenda) {
-    throw new Error("não implementado");
+  private readonly banco: DatabaseSync;
+  private readonly relogio: Relogio;
+  private readonly carteiro: Carteiro;
+  private readonly negocio: ConfigNegocio;
+  private readonly regras: Regras;
+  private fila: Promise<void> = Promise.resolve();
+
+  constructor(deps: DependenciasAgenda) {
+    this.banco = abrirBanco(deps.banco);
+    this.relogio = deps.relogio;
+    this.carteiro = deps.carteiro;
+    this.negocio = deps.negocio;
+    this.regras = {
+      fuso: deps.negocio.fuso ?? "America/Sao_Paulo",
+      diasMaximos: deps.negocio.diasMaximos ?? 30,
+      antecedencia: (deps.negocio.antecedenciaMinutos ?? 30) * MINUTO,
+      maxPorNumero: deps.negocio.maxAgendamentosPorNumero ?? 3,
+      limiteCancelamento:
+        (deps.negocio.limiteCancelamentoMinutos ?? 120) * MINUTO,
+    };
   }
 
-  cadastrarServico(_nome: string, _duracaoMinutos: number): Resultado<Servico> {
-    throw new Error("não implementado");
+  // ---------- Configuração ----------
+
+  cadastrarServico(nome: string, duracaoMinutos: number): Resultado<Servico> {
+    const nomeOk = validarNomeServico(nome);
+    if (!nomeOk.ok) {
+      return falha(nomeOk.erro);
+    }
+    const duracaoOk = validarDuracao(duracaoMinutos);
+    if (!duracaoOk.ok) {
+      return falha(duracaoOk.erro);
+    }
+    const id = randomUUID();
+    this.banco
+      .prepare("INSERT INTO servicos (id, nome, duracao) VALUES (?, ?, ?)")
+      .run(id, nomeOk.valor, duracaoOk.valor);
+    return sucesso(
+      paraServico({ id, nome: nomeOk.valor, duracao: duracaoOk.valor }),
+    );
   }
 
   listarServicos(): Servico[] {
-    throw new Error("não implementado");
+    return this.banco
+      .prepare("SELECT id, nome, duracao FROM servicos ORDER BY rowid")
+      .all()
+      .map(paraServico);
   }
 
-  definirFuncionamento(_semana: Funcionamento): Resultado<null> {
-    throw new Error("não implementado");
+  definirFuncionamento(semana: Funcionamento): Resultado<null> {
+    const linhas: [DiaSemana, number, number][] = [];
+    for (const [dia, expediente] of Object.entries(semana) as [
+      DiaSemana,
+      Funcionamento[DiaSemana],
+    ][]) {
+      if (expediente === null || expediente === undefined) {
+        continue;
+      }
+      if (!horaValida(expediente.abre) || !horaValida(expediente.fecha)) {
+        return falha("Use horas no formato HH:MM, por exemplo 09:00");
+      }
+      const abre = paraMinutos(expediente.abre);
+      const fecha = paraMinutos(expediente.fecha);
+      if (fecha <= abre) {
+        return falha("O fechamento deve ser depois da abertura");
+      }
+      linhas.push([dia, abre, fecha]);
+    }
+    this.emTransacao(() => {
+      this.banco.exec("DELETE FROM funcionamento");
+      const inserir = this.banco.prepare(
+        "INSERT INTO funcionamento (dia, abre, fecha) VALUES (?, ?, ?)",
+      );
+      for (const linha of linhas) {
+        inserir.run(...linha);
+      }
+    });
+    return sucesso(null);
   }
 
-  bloquearDia(_data: string): Resultado<null> {
-    throw new Error("não implementado");
+  bloquearDia(data: string): Resultado<null> {
+    if (!dataValida(data, this.regras.fuso)) {
+      return falha("Data inválida");
+    }
+    this.banco
+      .prepare("INSERT OR IGNORE INTO bloqueios (data) VALUES (?)")
+      .run(data);
+    return sucesso(null);
   }
 
-  horariosDoDia(_servicoId: string, _data: string): DiaNoLink {
-    throw new Error("não implementado");
+  // ---------- Horários ----------
+
+  horariosDoDia(servicoId: string, data: string): DiaNoLink {
+    const servico = this.buscarServico(servicoId);
+    if (servico === null) {
+      return {
+        situacao: "servico-inexistente",
+        aviso: "Serviço não encontrado",
+      };
+    }
+    const dia = this.diaAberto(data);
+    if (dia.situacao !== "ok") {
+      return dia;
+    }
+    const horarios = this.gradeDoDia(servico, data, dia, true);
+    if (horarios.length === 0) {
+      return { situacao: "lotado", aviso: "Sem horários livres neste dia" };
+    }
+    return { situacao: "ok", horarios };
   }
 
-  agendar(_pedido: PedidoAgendamento): Promise<Resultado<Confirmacao>> {
-    throw new Error("não implementado");
+  /** Confere se a data pode ser agendada e devolve o expediente dela. */
+  private diaAberto(
+    data: string,
+  ):
+    | { situacao: "ok"; abre: number; fecha: number }
+    | Exclude<DiaNoLink, { situacao: "ok" }> {
+    const { fuso, diasMaximos } = this.regras;
+    const semana = diaDaSemana(data, fuso);
+    const foraDoLimite = {
+      situacao: "fora-do-limite",
+      aviso: "Data indisponível para agendamento",
+    } as const;
+    if (semana === null) {
+      return foraDoLimite;
+    }
+    const hoje = local(this.agora(), fuso).data;
+    const distancia = diasEntre(hoje, data, fuso);
+    if (distancia < 0 || distancia > diasMaximos) {
+      return foraDoLimite;
+    }
+    const bloqueado = this.banco
+      .prepare("SELECT 1 FROM bloqueios WHERE data = ?")
+      .get(data);
+    if (bloqueado !== undefined) {
+      return { situacao: "bloqueado", aviso: AVISO_FECHADO };
+    }
+    const expediente = this.banco
+      .prepare("SELECT abre, fecha FROM funcionamento WHERE dia = ?")
+      .get(semana);
+    if (expediente === undefined) {
+      return { situacao: "fechado", aviso: AVISO_FECHADO };
+    }
+    return {
+      situacao: "ok",
+      abre: numero(expediente, "abre"),
+      fecha: numero(expediente, "fecha"),
+    };
   }
 
+  /**
+   * Horários de início possíveis no dia. Com `descontarOcupados`, tira os que
+   * batem com agendamentos ativos.
+   */
+  private gradeDoDia(
+    servico: Servico,
+    data: string,
+    expediente: { abre: number; fecha: number },
+    descontarOcupados: boolean,
+  ): string[] {
+    const { fuso, antecedencia } = this.regras;
+    const maisCedo = this.agora() + antecedencia;
+    const ocupados = descontarOcupados
+      ? this.banco
+          .prepare(
+            `SELECT inicio, fim FROM agendamentos
+             WHERE status = 'ativo' AND inicio < ? AND fim > ?`,
+          )
+          .all(inicioDoDiaSeguinte(data, fuso), instante(data, 0, fuso))
+          .map((l) => ({ inicio: numero(l, "inicio"), fim: numero(l, "fim") }))
+      : [];
+    const horarios: string[] = [];
+    for (
+      let minuto = expediente.abre;
+      minuto + servico.duracaoMinutos <= expediente.fecha;
+      minuto += INTERVALO_DA_GRADE
+    ) {
+      const inicio = instante(data, minuto, fuso);
+      const fim = inicio + servico.duracaoMinutos * MINUTO;
+      if (inicio < maisCedo) {
+        continue;
+      }
+      if (ocupados.some((o) => o.inicio < fim && o.fim > inicio)) {
+        continue;
+      }
+      horarios.push(paraHora(minuto));
+    }
+    return horarios;
+  }
+
+  // ---------- Agendar ----------
+
+  async agendar(pedido: PedidoAgendamento): Promise<Resultado<Confirmacao>> {
+    const nome = validarNomeCliente(pedido.nome);
+    if (!nome.ok) {
+      return falha(nome.erro);
+    }
+    const whatsapp = normalizarWhatsApp(pedido.whatsapp);
+    if (!whatsapp.ok) {
+      return falha(whatsapp.erro);
+    }
+    const servico = this.buscarServico(pedido.servicoId);
+    if (servico === null) {
+      return falha("Serviço não encontrado");
+    }
+    const agora = this.agora();
+    const futuros = this.banco
+      .prepare(
+        `SELECT COUNT(*) AS n FROM agendamentos
+         WHERE whatsapp = ? AND status = 'ativo' AND inicio > ?`,
+      )
+      .get(whatsapp.valor, agora);
+    if (
+      futuros !== undefined &&
+      numero(futuros, "n") >= this.regras.maxPorNumero
+    ) {
+      return falha(
+        `Você já tem ${String(this.regras.maxPorNumero)} horários marcados. Cancele um para marcar outro`,
+      );
+    }
+
+    // Daqui até o INSERT não há nenhum `await`: a checagem e a gravação
+    // acontecem de uma vez, então dois pedidos juntos não pegam o mesmo horário.
+    const dia = this.diaAberto(pedido.data);
+    if (dia.situacao !== "ok") {
+      return falha(ERRO_INDISPONIVEL);
+    }
+    if (
+      !this.gradeDoDia(servico, pedido.data, dia, true).includes(pedido.hora)
+    ) {
+      const existiria = this.gradeDoDia(servico, pedido.data, dia, false);
+      return falha(
+        existiria.includes(pedido.hora) ? ERRO_OCUPADO : ERRO_INDISPONIVEL,
+      );
+    }
+
+    const { fuso } = this.regras;
+    const inicio = instante(pedido.data, paraMinutos(pedido.hora), fuso);
+    const agendamento: Agendamento = {
+      id: randomUUID(),
+      servico: servico.nome,
+      inicio,
+      nome: nome.valor,
+      whatsapp: whatsapp.valor,
+      codigo: randomBytes(32).toString("base64url"),
+      status: "ativo",
+    };
+    this.emTransacao(() => {
+      this.banco
+        .prepare(
+          `INSERT INTO agendamentos
+             (id, servico_id, inicio, fim, nome, whatsapp, codigo, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'ativo')`,
+        )
+        .run(
+          agendamento.id,
+          servico.id,
+          inicio,
+          inicio + servico.duracaoMinutos * MINUTO,
+          agendamento.nome,
+          agendamento.whatsapp,
+          agendamento.codigo,
+        );
+      this.enfileirar(agendamento, "confirmacao", agora);
+      for (const lembrete of LEMBRETES) {
+        const quando = inicio - lembrete.antes;
+        if (quando > agora) {
+          this.enfileirar(agendamento, lembrete.tipo, quando);
+        }
+      }
+    });
+    await this.processarMensagens();
+    return sucesso({
+      id: agendamento.id,
+      servico: servico.nome,
+      data: pedido.data,
+      hora: pedido.hora,
+      linkCancelar: this.linkCancelar(agendamento.codigo),
+    });
+  }
+
+  // ---------- Mensagens ----------
+
+  /**
+   * Envia as mensagens que já chegaram na hora. Pode ser chamada quantas vezes
+   * quiser: cada mensagem sai uma vez só. Chamadas simultâneas entram em fila.
+   */
   processarMensagens(): Promise<void> {
-    throw new Error("não implementado");
+    const rodada = this.fila.then(() => this.enviarPendentes());
+    this.fila = rodada.catch(() => undefined);
+    return rodada;
   }
 
-  cancelarPeloLink(_codigo: string): Promise<Resultado<string>> {
-    throw new Error("não implementado");
-  }
-
-  cancelarPeloDono(_id: string): Promise<Resultado<null>> {
-    throw new Error("não implementado");
-  }
-
-  agendaDoDia(_data: string): AgendaDoDia {
-    throw new Error("não implementado");
+  private async enviarPendentes(): Promise<void> {
+    const agora = this.agora();
+    const pendentes = this.banco
+      .prepare(
+        `SELECT m.id, m.tipo, m.para, m.texto, m.tentativas, a.inicio, a.status
+         FROM mensagens m JOIN agendamentos a ON a.id = m.agendamento_id
+         WHERE m.status = 'pendente' AND m.proxima <= ?
+         ORDER BY m.enviar_em, m.id`,
+      )
+      .all(agora);
+    for (const msg of pendentes) {
+      const id = numero(msg, "id");
+      const tipo = texto(msg, "tipo");
+      const ehLembrete = tipo.startsWith("lembrete");
+      const lembreteInutil =
+        ehLembrete &&
+        (texto(msg, "status") !== "ativo" || numero(msg, "inicio") <= agora);
+      if (lembreteInutil) {
+        this.banco
+          .prepare("UPDATE mensagens SET status = 'descartada' WHERE id = ?")
+          .run(id);
+        continue;
+      }
+      const tentativas = numero(msg, "tentativas") + 1;
+      try {
+        await this.carteiro.enviar(texto(msg, "para"), texto(msg, "texto"));
+        this.banco
+          .prepare(
+            "UPDATE mensagens SET status = 'enviada', tentativas = ? WHERE id = ?",
+          )
+          .run(tentativas, id);
+      } catch {
+        this.banco
+          .prepare(
+            "UPDATE mensagens SET status = ?, tentativas = ?, proxima = ? WHERE id = ?",
+          )
+          .run(
+            tentativas >= MAX_TENTATIVAS ? "falhou" : "pendente",
+            tentativas,
+            agora + ESPERA_ENTRE_TENTATIVAS,
+            id,
+          );
+      }
+    }
   }
 
   mensagensComFalha(): MensagemComFalha[] {
-    throw new Error("não implementado");
+    return this.banco
+      .prepare(
+        `SELECT agendamento_id, para, tipo, tentativas FROM mensagens
+         WHERE status = 'falhou' ORDER BY enviar_em`,
+      )
+      .all()
+      .map((l) => ({
+        agendamentoId: texto(l, "agendamento_id"),
+        para: texto(l, "para"),
+        tipo: texto(l, "tipo"),
+        tentativas: numero(l, "tentativas"),
+      }));
+  }
+
+  private enfileirar(a: Agendamento, tipo: string, quando: number): void {
+    this.banco
+      .prepare(
+        `INSERT INTO mensagens
+           (agendamento_id, tipo, para, texto, enviar_em, proxima, status)
+         VALUES (?, ?, ?, ?, ?, ?, 'pendente')`,
+      )
+      .run(
+        a.id,
+        tipo,
+        a.whatsapp,
+        this.textoDaMensagem(a, tipo),
+        quando,
+        quando,
+      );
+  }
+
+  private textoDaMensagem(a: Agendamento, tipo: string): string {
+    const { dataBr, hora } = local(a.inicio, this.regras.fuso);
+    const quando = `${dataBr} às ${hora}`;
+    const negocio = this.negocio.nome;
+    const link = this.linkCancelar(a.codigo);
+    switch (tipo) {
+      case "confirmacao":
+        return `Olá, ${a.nome}! Seu horário na ${negocio} está confirmado: ${a.servico} em ${quando}. Se precisar cancelar: ${link}`;
+      case "lembrete-24h":
+        return `Lembrete: você tem ${a.servico} na ${negocio} em ${quando}. Se não puder ir, cancele aqui: ${link}`;
+      case "lembrete-2h":
+        return `Lembrete: daqui a pouco, ${quando}, você tem ${a.servico} na ${negocio}. Se não puder ir, cancele aqui: ${link}`;
+      case "cancelado-cliente":
+        return `Cancelado: seu horário de ${a.servico} na ${negocio} em ${quando} foi cancelado.`;
+      case "cancelado-dono":
+        return `Seu horário foi cancelado pelo estabelecimento: ${a.servico} na ${negocio} em ${quando}. Para remarcar, fale com ${this.negocio.telefone}.`;
+      default:
+        throw new Error(`Tipo de mensagem desconhecido: ${tipo}`);
+    }
+  }
+
+  // ---------- Cancelar ----------
+
+  async cancelarPeloLink(codigo: string): Promise<Resultado<string>> {
+    if (!CODIGO_VALIDO.test(codigo)) {
+      return falha("Link inválido");
+    }
+    const linha = this.banco
+      .prepare(`${SELECT_AGENDAMENTO} WHERE a.codigo = ?`)
+      .get(codigo);
+    if (linha === undefined) {
+      return falha("Link inválido");
+    }
+    const a = paraAgendamento(linha);
+    if (a.status === "cancelado") {
+      return falha(ERRO_JA_CANCELADO);
+    }
+    if (a.inicio - this.agora() < this.regras.limiteCancelamento) {
+      const horas = String(this.regras.limiteCancelamento / HORA);
+      return falha(
+        `Para cancelar com menos de ${horas} horas, fale direto com o estabelecimento: ${this.negocio.telefone}`,
+      );
+    }
+    this.cancelar(a, "cancelado-cliente");
+    await this.processarMensagens();
+    return sucesso("Seu horário foi cancelado");
+  }
+
+  async cancelarPeloDono(id: string): Promise<Resultado<null>> {
+    const linha = this.banco
+      .prepare(`${SELECT_AGENDAMENTO} WHERE a.id = ?`)
+      .get(id);
+    if (linha === undefined) {
+      return falha("Agendamento não encontrado");
+    }
+    const a = paraAgendamento(linha);
+    if (a.status === "cancelado") {
+      return falha(ERRO_JA_CANCELADO);
+    }
+    this.cancelar(a, "cancelado-dono");
+    await this.processarMensagens();
+    return sucesso(null);
+  }
+
+  private cancelar(a: Agendamento, aviso: string): void {
+    this.emTransacao(() => {
+      this.banco
+        .prepare("UPDATE agendamentos SET status = 'cancelado' WHERE id = ?")
+        .run(a.id);
+      this.banco
+        .prepare(
+          `UPDATE mensagens SET status = 'descartada'
+           WHERE agendamento_id = ? AND status = 'pendente'`,
+        )
+        .run(a.id);
+      this.enfileirar(a, aviso, this.agora());
+    });
+  }
+
+  // ---------- Painel ----------
+
+  agendaDoDia(data: string): AgendaDoDia {
+    const { fuso } = this.regras;
+    if (!dataValida(data, fuso)) {
+      return { ativos: [], cancelados: [] };
+    }
+    const linhas = this.banco
+      .prepare(
+        `${SELECT_AGENDAMENTO} WHERE a.inicio >= ? AND a.inicio < ? ORDER BY a.inicio`,
+      )
+      .all(instante(data, 0, fuso), inicioDoDiaSeguinte(data, fuso))
+      .map(paraAgendamento);
+    const paraPainel = (a: Agendamento): AgendamentoNoPainel => ({
+      id: a.id,
+      hora: local(a.inicio, fuso).hora,
+      servico: a.servico,
+      cliente: a.nome,
+      whatsapp: a.whatsapp,
+    });
+    return {
+      ativos: linhas.filter((a) => a.status === "ativo").map(paraPainel),
+      cancelados: linhas
+        .filter((a) => a.status === "cancelado")
+        .map(paraPainel),
+    };
   }
 
   fechar(): void {
-    throw new Error("não implementado");
+    this.banco.close();
   }
+
+  // ---------- Auxiliares ----------
+
+  private agora(): number {
+    return this.relogio.agora().getTime();
+  }
+
+  private linkCancelar(codigo: string): string {
+    return `${this.negocio.urlBase.replace(/\/+$/, "")}/cancelar/${codigo}`;
+  }
+
+  private buscarServico(id: string): Servico | null {
+    const linha = this.banco
+      .prepare("SELECT id, nome, duracao FROM servicos WHERE id = ?")
+      .get(id);
+    return linha === undefined ? null : paraServico(linha);
+  }
+
+  private emTransacao(acao: () => void): void {
+    this.banco.exec("BEGIN");
+    try {
+      acao();
+      this.banco.exec("COMMIT");
+    } catch (erro) {
+      this.banco.exec("ROLLBACK");
+      throw erro;
+    }
+  }
+}
+
+const SELECT_AGENDAMENTO = `
+  SELECT a.id, s.nome AS servico, a.inicio, a.nome, a.whatsapp, a.codigo, a.status
+  FROM agendamentos a JOIN servicos s ON s.id = a.servico_id`;
+
+function paraServico(linha: Linha): Servico {
+  const duracao = numero(linha, "duracao");
+  const nome = texto(linha, "nome");
+  return {
+    id: texto(linha, "id"),
+    nome,
+    duracaoMinutos: duracao,
+    rotulo: `${nome} — ${String(duracao)} min`,
+  };
+}
+
+function paraAgendamento(linha: Linha): Agendamento {
+  return {
+    id: texto(linha, "id"),
+    servico: texto(linha, "servico"),
+    inicio: numero(linha, "inicio"),
+    nome: texto(linha, "nome"),
+    whatsapp: texto(linha, "whatsapp"),
+    codigo: texto(linha, "codigo"),
+    status: texto(linha, "status") === "cancelado" ? "cancelado" : "ativo",
+  };
 }
