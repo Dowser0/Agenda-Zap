@@ -58,7 +58,7 @@ Escopo da versão 1 (escolhas feitas, podem mudar):
 
 ## C07 — Bloquear um dia (folga ou feriado)
 
-- Dado: 25/12 é quinta-feira, dia normal de trabalho
+- Dado: 25/12 é sexta-feira, dia normal de trabalho
 - Quando: o dono bloqueia 25/12
 - Espero: o link não oferece nenhum horário em 25/12
 - Tipo: normal
