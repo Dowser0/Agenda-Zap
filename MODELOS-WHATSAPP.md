@@ -5,7 +5,7 @@ Cadastre cada modelo abaixo no Gerenciador do WhatsApp (WhatsApp Manager → Mod
 
 - **Categoria:** Utilidade (utility)
 - **Idioma:** Português (BR) — `pt_BR`
-- **Nome:** exatamente o da tabela (o sistema procura por ele)
+- **Nome:** exatamente o do título de cada modelo abaixo (o sistema procura por ele)
 - **Corpo:** o texto abaixo; `{{1}}`, `{{2}}`... são preenchidos pelo sistema na ordem
 
 Os textos vêm de `src/mensagens.ts`. Se mudar um texto lá, mude o modelo na Meta também (e espere aprovar de novo).
